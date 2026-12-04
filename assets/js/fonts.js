@@ -57,7 +57,7 @@ export function describeFont(font) {
  * The font picker. `own` is the document's choice ({family, size, line_height}, where null
  * means "default"); onChange receives the new choice on every change.
  */
-export function openFontPicker(anchor, { type, own, onChange, note }) {
+export function openFontPicker(anchor, { type, own, onChange, note, extra = null }) {
   let choice = { family: own?.family ?? null, size: own?.size ?? null, line_height: own?.line_height ?? null };
   const list = h('div', { class: 'font-list', role: 'radiogroup', 'aria-label': 'Font' });
   const sizeOut = h('output', { 'aria-live': 'polite' });
@@ -121,7 +121,8 @@ export function openFontPicker(anchor, { type, own, onChange, note }) {
         h('label', { text: 'Line spacing' }),
         lineSelect)),
     resetButton,
-    note ? h('p', { class: 'hint font-note', text: note }) : null);
+    note ? h('p', { class: 'hint font-note', text: note }) : null,
+    extra);
   update(false);
   return openPopover(anchor, content, { align: 'end', label: 'Font', className: 'font-popover' });
 }

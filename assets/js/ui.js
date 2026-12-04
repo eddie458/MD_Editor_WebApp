@@ -129,8 +129,24 @@ export async function copyText(text) {
 
 // ------------------------------------------------------------------ Toasts
 
+/**
+ * Where a toast goes: the page's toast area, or one inside the dialog on top while a dialog
+ * is open, because an open dialog covers the rest of the page and makes it unclickable.
+ */
+function toastArea() {
+  const open = [...document.querySelectorAll('dialog[open]')].filter((d) => d.matches(':modal'));
+  const top = open[open.length - 1];
+  if (!top) return document.getElementById('toasts');
+  let area = [...top.children].find((el) => el.classList.contains('toasts'));
+  if (!area) {
+    area = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' });
+    top.append(area);
+  }
+  return area;
+}
+
 export function toast(message, { type = 'info', action = null, timeout = 5000 } = {}) {
-  const root = document.getElementById('toasts');
+  const root = toastArea();
   const el = h('div', { class: `toast ${type}`, role: type === 'error' ? 'alert' : null },
     h('span', { class: 'toast-text', text: message }));
   let timer = null;
@@ -465,6 +481,93 @@ export function openDialog({ title, content, buttons = [], wide = false, onSubmi
     dlg.showModal();
     onOpen?.(dlg, { setError });
   });
+}
+
+/**
+ * A dialog that shows how far a long task is (importing, exporting), with a Stop button when
+ * `onStop` is given. Esc doesn't close it halfway. Returns { set(done, total, label, detail), close }.
+ */
+export function progressDialog({ title, onStop = null }) {
+  const id = `dialog-title-${++dialogCount}`;
+  const label = h('p', { class: 'progress-label', text: 'Getting ready…' });
+  const bar = h('progress', { class: 'progress-bar', max: '1', value: '0' });
+  const detail = h('p', { class: 'progress-detail muted' });
+  const stop = onStop ? h('button', {
+    type: 'button',
+    class: 'btn',
+    text: 'Stop',
+    onClick: () => {
+      stop.disabled = true;
+      stop.textContent = 'Stopping…';
+      onStop();
+    },
+  }) : null;
+  const dlg = h('dialog', { class: 'dialog progress-dialog', 'aria-labelledby': id },
+    h('div', { class: 'dialog-form' },
+      h('div', { class: 'dialog-head' }, h('h2', { id, text: title })),
+      h('div', { class: 'dialog-body' }, label, bar, detail),
+      stop ? h('div', { class: 'dialog-foot' }, stop) : h('div', { class: 'dialog-foot' })));
+  dlg.addEventListener('cancel', (e) => e.preventDefault());
+  closeLayers();
+  document.body.append(dlg);
+  dlg.showModal();
+  return {
+    set(done, total, text, more = '') {
+      label.textContent = text;
+      bar.max = Math.max(1, total);
+      bar.value = Math.min(done, total);
+      detail.textContent = more;
+    },
+    close() {
+      dlg.close();
+      dlg.remove();
+    },
+  };
+}
+
+/**
+ * A full-window dialog for bigger tools (version history, compare). `toolbar` goes in the
+ * header beside the title. Esc closes it, unless it only closed a menu. Returns
+ * { el, body, setTitle, close }; `onClose` runs once when it closes.
+ */
+export function openScreen({ title, className = '', content = null, toolbar = null, onClose = null }) {
+  const id = `screen-title-${++dialogCount}`;
+  const heading = h('h2', { id, text: title });
+  const body = h('div', { class: 'screen-body' }, content);
+  const dlg = h('dialog', { class: `screen ${className}`.trim(), 'aria-labelledby': id },
+    h('div', { class: 'screen-head' },
+      heading,
+      toolbar ? h('div', { class: 'screen-tools' }, toolbar) : null,
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', title: 'Close (Esc)', onClick: () => close() }, icon('x'))),
+    body);
+  // Esc closes an open menu first; the dialog stays.
+  let layerOpen = false;
+  const onKey = (e) => {
+    if (e.key === 'Escape') layerOpen = !!document.querySelector('.menu, .popover');
+  };
+  window.addEventListener('keydown', onKey, true);
+  dlg.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    if (layerOpen) {
+      layerOpen = false;
+      return;
+    }
+    close();
+  });
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    window.removeEventListener('keydown', onKey, true);
+    closeLayers();
+    dlg.close();
+    dlg.remove();
+    onClose?.();
+  }
+  closeLayers();
+  document.body.append(dlg);
+  dlg.showModal();
+  return { el: dlg, body, setTitle: (text) => { heading.textContent = text; }, close };
 }
 
 export async function confirmDialog({ title, message, confirmLabel = 'OK', cancelLabel = 'Cancel', danger = false }) {

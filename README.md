@@ -15,6 +15,9 @@ server.
 - Drag and drop files anywhere on the page, or use **Open file** (⌘O / Ctrl+O). Markdown files
   (`.md`, `.markdown`…) open as Markdown, `.txt` and `.log` files as text, and anything else as
   code. Pictures and other binary files aren't opened as documents.
+- **Paste to open**: paste Markdown or other text anywhere on the page (outside an editor or a
+  text box) and it opens as a new document. Formatted text from a web page or Word arrives as
+  Markdown, and pasted files open like dropped ones. Nothing is uploaded until you save it.
 - GitHub-style Markdown: tables, task lists, footnotes, alerts such as `> [!NOTE]` and
   highlighted code blocks. Front matter is shown as a small card.
 - Math with [KaTeX](https://katex.org): `$E = mc^2$` inside a sentence, or a formula between two
@@ -26,16 +29,52 @@ server.
   new page when the document is printed.
 - Code blocks have buttons to copy the code, as text or as a picture.
 - Text files in UTF-8, UTF-16 or Windows-1252 (ANSI) are detected and shown correctly. Their line
-  endings (LF or CRLF) are kept when you save.
+  endings (LF or CRLF) are kept when you save. If the letters still look wrong (`Ã©` for `é`),
+  click the encoding in the status bar to reopen the file in another one, ISO-8859-1 included.
+- A text file can be shown as Markdown, and a Markdown file as plain text (**More**).
 
 **Library** (signed in)
-- Folders and subfolders, tags, favorites, recent documents and a trash with undo.
+- Folders and subfolders, tags, favorites, recent documents and a trash with undo. What is in the
+  trash is deleted for good after 30 days, and each document there shows how many days it has
+  left.
 - Full-text search over titles, text and tags. Accents don't matter ("cafe" finds "café").
+- A list or a grid of cards, sorted by date, name or size, and narrowed by type and by when a
+  document was last edited (today, the past week, month or year).
 - Drag documents from the list onto a folder in the sidebar to move them.
 - **Save to library** keeps a file you opened from your computer, and it warns about duplicates.
 - **Lock against changes** (in a document's **More** menu) keeps a finished document or a code
   file from being changed by accident. It opens read-only, and the server refuses to save it
   until you unlock it.
+- **Turn into a Markdown document** (**More**, in a text document) makes a `.txt` a `.md` without
+  changing a character of it, and **Turn into a plain text document** goes back.
+- **Version history…** (in a document's **More** menu, or its menu in the library) lists the
+  earlier versions of a document. Pick one to see what changed, compared with the current text or
+  with the version after it, side by side or in one column. **Restore this version** brings it
+  back, and the text it replaces is kept as a version too, so a restore can be undone the same way.
+- **Compare with…** (in the same menus) shows two documents side by side, with the changed words
+  marked and the unchanged stretches folded away; it can ignore spaces. The other one can be an
+  open tab, any document in the library or a file from your computer.
+
+**Import and export** (signed in)
+- **Import a folder…** or **Import a .zip file…** (in the **New** menu), or drop a folder or a
+  `.zip` on the page. Markdown, text and code files come in with their subfolders. The pictures
+  the Markdown shows (PNG, JPEG, GIF and WebP beside it) are uploaded with it, and its links are
+  changed to point at them. Before anything is added you see what will be imported and where:
+  into a new folder or an existing one.
+- Files whose text is already in the library are left out, unless you tick **Also import files
+  that are already in the library**, so importing the same folder twice adds nothing twice. A
+  picture is stored once, however many documents show it.
+- Hidden and system files (`.git`, `__MACOSX`, `Thumbs.db`…) are skipped. Other files, pictures
+  that can't be added (such as SVG) and anything that failed are listed at the end. **Stop**
+  ends an import between two files.
+- **Just open them** opens the files in the browser without importing them, pictures included.
+  This is also what visitors who aren't signed in get. **Save to library** then uploads a file's
+  pictures with it.
+- **Export everything as .zip** (in the account menu, or **Settings → Backup**) saves the whole
+  library as one `.zip`: every document in its folders (`.md`, `.txt` and code files under their
+  own names), the pictures beside them in `images` folders, and `md-editor.json` with what files
+  can't hold: tags, favorites, locks, fonts and dates. Importing that `.zip`, here or on another
+  MD Editor, brings it all back, so it doubles as a backup. Documents in the trash are left out.
 
 **Markdown documents** have three views:
 - **Read**: the finished document.
@@ -53,6 +92,10 @@ heading you are reading is highlighted. While you edit (in **Edit** or **Source*
   **Edit**, `:rocket:` becomes 🚀 when you type the closing colon. In **Source**, typing `:roc`
   suggests emoji.
 
+**Copy as formatted text** (**More**) puts the document on the clipboard ready for an email, Word
+or Google Docs: headings, lists, links, tables and colored code keep their look, and diagrams
+become pictures. Where only plain text fits, the Markdown is pasted instead.
+
 **Text documents** (`.txt`)
 - Find and replace with match case, whole word and regular expressions.
 - Go to line, word wrap and line numbers.
@@ -62,24 +105,38 @@ heading you are reading is highlighted. While you edit (in **Edit** or **Source*
 **Code files**
 - Syntax colors for 143 languages, among them Python, JavaScript, TypeScript, PHP, HTML, CSS,
   JSON, XML, YAML, SQL, shell, PowerShell, C, C++, C#, Java, Kotlin, Swift, Go, Rust and Ruby.
-  The file name picks the language. Click it in the status bar to choose another.
+  The file name picks the language. For a name that says nothing, such as `deploy`, the first
+  line decides (`#!/usr/bin/env python3`, `<?php`, `<?xml`…), or else what the code looks like.
+  Click the language in the status bar to choose another.
+- **Pretty view** for JSON and XML (the `{ }` button): the file formatted and indented, read
+  only, while the file itself stays exactly as it is.
 - Code is only shown and edited, never run. There is no run button, terminal, debugger or error
   checker, and the server stores every code file as `.code`, whatever its language.
 - Bracket matching, closing brackets added for you, folding, and ⌘/ to comment lines out.
 - Spaces or tabs and the tab width, per file, from the status bar. Defaults for these, and for
   showing spaces and tabs and font ligatures, are in **Settings → Code files**.
 - **Copy as a picture**: the code, or only the selected lines, drawn with its colors.
+- **Copy all the code**, or **Copy as a Markdown code block** (the selection or all of it, with
+  the language named after the opening ```` ``` ````), from **More**.
 - **Copy a link to lines** (in **More**, with lines selected): the link opens the file with those
   lines highlighted. Text documents have it too.
 - **New → Code file…** asks for a file name such as `main.py`.
 
 **Text tools** (the wand button, in text documents, code files and the Markdown Source view)
 - Change case; sort lines (A to Z, Z to A, shortest first, reversed or shuffled); remove
-  duplicate, repeated, empty or blank lines; join lines.
+  duplicate, repeated, empty or blank lines.
+- Lines: duplicate, move up or down, delete, join into one line, or split long lines at a width
+  you choose (indentation is kept).
 - Trim or squeeze spaces, turn tabs into spaces or leading spaces into tabs.
 - URL, Base64 and HTML encoding and decoding.
-- Pretty or compact JSON and XML. Numbers stay exactly as written: `1.50` stays `1.50`.
+- Pretty or compact JSON and XML, changing the text. Numbers stay exactly as written: `1.50`
+  stays `1.50`.
 - Insert the date and time, and in code files comment or uncomment lines.
+- Copy the file name, its path in the library or all the text (and, in code files, a Markdown
+  code block).
+- **Paste HTML source**: the HTML on the clipboard as text, tags and all, instead of what it shows.
+- With a selection (or the word at the cursor): search the web for it, open it as a link, or jump
+  to its next or previous match.
 
 A tool changes the selection, or the whole document when nothing is selected. ⌘Z undoes it.
 
@@ -106,9 +163,15 @@ A tool changes the selection, or the whole document when nothing is selected. �
   browser until the server has them.
 - If the same document was changed in another tab or on another device, nothing is overwritten
   silently. You choose to keep your version, load the other one, or save yours as a copy.
-- Light and dark themes, or follow the system.
-- Earlier versions are saved automatically before changes overwrite them. The screen to browse
-  them comes in Phase 3.
+- Light, sepia and dark themes, or follow the system.
+- **Page width** for Markdown: narrow, normal, wide or the full window (in the font picker or
+  **Settings**), kept on each device.
+- **Full screen** (the button with four corners, in **More** on a phone): only the document,
+  without the library, tabs and top bar. Esc or the same button leaves it.
+- Words, characters and the reading time in the status bar of Markdown and text documents.
+- Earlier versions are kept automatically before changes overwrite them: the first time, then at
+  most every ten minutes while you work (every minute when you save with ⌘S). The newest 50 of
+  each document are kept, and **Version history…** shows them.
 
 ## Install
 
@@ -140,6 +203,10 @@ On Windows and Linux, use Ctrl where this says ⌘.
 | Enter, ⇧Enter | Next or previous match, in the find bar |
 | ⌘⌥G (Ctrl+G) | Go to line |
 | ⌘/ | Comment or uncomment lines (code files) |
+| ⇧⌥↓, ⌥↑, ⌥↓ | Duplicate a line, move lines up or down (text and code editors, Source view) |
+| ⇧⌘K | Delete the line |
+| ⌘V | Outside an editor: open the clipboard's text as a new document |
+| Esc | Leave full screen |
 | ⌘B, ⌘I, ⌘E, ⌘⇧X | Bold, italic, code, strikethrough (Source view) |
 | ⌘K | Insert a link (Source view) |
 | ⌘⌥1 … ⌘⌥6, ⌘⌥0 | Heading level 1–6, or back to a paragraph (Source view) |
@@ -154,7 +221,8 @@ On Windows and Linux, use Ctrl where this says ⌘.
 | `pears -"green pears"` | leave out a whole phrase |
 | `pea` | contain words that start with "pea" (the last word you type matches as a prefix) |
 
-The type menu above the results narrows them to Markdown documents, text documents or code files.
+The type menu above the results narrows them to Markdown documents, text documents or code files,
+and the date menu to documents edited recently.
 
 ### About the visual editor
 
@@ -196,8 +264,15 @@ The type menu above the results narrows them to Markdown documents, text documen
   Diagrams are drawn by Mermaid in `strict` mode: no scripts or click actions, and a diagram
   can't change those settings.
 - Exported web pages contain no scripts.
+- The text tools' **Search the web** sends the selected text to DuckDuckGo, and **Open as a
+  link** visits the selected address, each in a new tab and only when you click it.
 - `.htaccess` blocks `app/`, `tools/`, `tests/`, `docs/`, hidden files, databases and stray
-  `.md`/`.txt` files from the web.
+  `.md`/`.txt` files from the web. The cron script also refuses to run from anywhere but the
+  command line.
+- Imports are unpacked in the browser, and nothing in them runs. A path in a `.zip` can't climb
+  out of the import (`../`), links to other files and password-protected entries are skipped, and
+  a `.zip` that unpacks to more than it says it holds (a "zip bomb") is stopped. An import takes
+  at most 5,000 documents and 1 GB at a time.
 
 ## Development
 
@@ -213,7 +288,10 @@ Then open <http://127.0.0.1:8080/>. The router applies the same rules as `.htacc
 `127.0.0.1` the setup page doesn't ask for a setup code.
 
 **Run the checks.** This covers titles, summaries, word counts and search syntax, including real
-FTS5 queries in a throwaway in-memory database:
+FTS5 queries in a throwaway in-memory database. In a throwaway data folder it also checks turning
+text into Markdown, the date filter, version history and restoring, the export, what imports keep
+(dates, favorites, duplicates, pictures), finding pictures that are already stored, and the trash
+emptying itself:
 
 ```bash
 php tests/run.php
@@ -248,10 +326,13 @@ docs/DEPLOY.md                    Hostinger deployment guide
 
 - **Phase 1** (done): the viewer, the library, the visual and source editors, text documents and
   fonts.
-- **Phase 2** (done): code files, text tools, math and diagrams, the outline, PDF and web page
-  export, paste as Markdown, find and replace in the visual editor, emoji and the phone layout.
-- **Phase 3**: version history screen, comparing two files, more trash tools, import/export and
-  backups.
+- **Phase 2** (done): code files with a JSON/XML pretty view, text tools, math and diagrams, the
+  outline, PDF and web page export, paste as Markdown, find and replace in the visual editor,
+  emoji, the phone layout, and the reading and library extras: sepia, page width, full screen,
+  reading time, copy as formatted text, paste to open, a grid view and a date filter.
+- **Phase 3** (done): the version history screen with restoring, comparing two files, a trash
+  that empties itself after 30 days, importing a folder or `.zip` with its pictures, and
+  exporting the whole library as a `.zip` that is also a backup.
 - **Later, if needed**: auto-completion, and MySQL as an alternative to SQLite.
 
 ## Licenses

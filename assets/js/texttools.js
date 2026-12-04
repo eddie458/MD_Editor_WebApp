@@ -1,11 +1,14 @@
 // Text tools for the text and code editors and the Markdown Source view, in the spirit of
-// Notepad++'s Edit menu: change case, sort and clean up lines, spaces and tabs, encode and
-// decode, pretty JSON and XML, and the date and time. Each tool works on the selection, or on
-// the whole document when nothing is selected, and can be undone.
-import { errorToast, modName, toast } from './ui.js';
+// Notepad++'s Edit menu: change case, sort, move and clean up lines, spaces and tabs, encode
+// and decode, pretty JSON and XML, the date and time, copying, pasting HTML source and acting
+// on the selection. Each tool that changes text works on the selection, or on the whole
+// document when nothing is selected, and can be undone.
+import { copyText, errorToast, isMac, modName, promptDialog, toast } from './ui.js';
 import { compactXml, formatJson, formatXml } from './format.js';
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const ALT = isMac ? '⌥' : 'Alt+';
+const SHIFT = isMac ? '⇧' : 'Shift+';
 
 /** Replace each selection (or the whole text) with fn(text). */
 function editText(view, fn) {
@@ -148,11 +151,147 @@ function now(kind) {
     : { dateStyle: 'short', timeStyle: 'short' });
 }
 
+/** Break lines longer than `width` at spaces; the pieces keep the line's indent. */
+export function splitLongLines(lines, width) {
+  const out = [];
+  for (const line of lines) {
+    if (line.length <= width) {
+      out.push(line);
+      continue;
+    }
+    const indent = /^[ \t]*/.exec(line)[0];
+    let rest = line;
+    while (rest.length > width) {
+      let cut = rest.lastIndexOf(' ', width);
+      if (cut <= indent.length) cut = rest.indexOf(' ', width); // One long word: break after it.
+      if (cut <= indent.length) break;
+      out.push(rest.slice(0, cut).replace(/[ \t]+$/, ''));
+      const next = rest.slice(cut + 1).replace(/^[ \t]+/, '');
+      if (!next) {
+        rest = '';
+        break;
+      }
+      rest = indent + next;
+    }
+    if (rest) out.push(rest);
+  }
+  return out;
+}
+
+/** The selected text, or the word at the cursor when nothing is selected. */
+function selectionOrWord(view) {
+  const { state } = view;
+  const main = state.selection.main;
+  if (!main.empty) return { from: main.from, to: main.to, text: state.sliceDoc(main.from, main.to) };
+  const word = state.wordAt(main.head);
+  return word ? { from: word.from, to: word.to, text: state.sliceDoc(word.from, word.to) } : null;
+}
+
+/** Select the next (or previous) place the selected text appears, going round the end. */
+function jumpToMatch(view, backwards) {
+  const target = selectionOrWord(view);
+  if (!target || !target.text) throw new Error('Select some text first, or put the cursor in a word.');
+  const doc = view.state.doc.toString();
+  let at = -1;
+  if (!backwards) at = doc.indexOf(target.text, target.to);
+  else if (target.from > 0) at = doc.lastIndexOf(target.text, target.from - 1);
+  if (at < 0) at = backwards ? doc.lastIndexOf(target.text) : doc.indexOf(target.text);
+  if (at < 0 || at === target.from) {
+    toast('There is no other match.', { timeout: 2000 });
+    return true;
+  }
+  view.dispatch({ selection: { anchor: at, head: at + target.text.length }, scrollIntoView: true, userEvent: 'select.search' });
+  return true;
+}
+
+/** A web address in the text ("https://…", "www.…" or "example.com/…"), or null. */
+export function webAddress(text) {
+  const t = String(text || '').trim().replace(/^<|>$/g, '');
+  if (!t || /\s/.test(t) || t.length > 2000) return null;
+  let candidate = t;
+  if (!/^https?:\/\//i.test(candidate)) {
+    if (!/^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/:?#]|$)/i.test(candidate)) return null;
+    candidate = `https://${candidate}`;
+  }
+  try {
+    const url = new URL(candidate);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function openOutside(url) {
+  const win = window.open(url, '_blank', 'noopener,noreferrer');
+  if (!win) toast('The browser blocked the new tab. Allow pop-ups for this site to open links.', { type: 'warning' });
+}
+
+function insertAtSelection(view, text) {
+  view.dispatch(view.state.update(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: 'input.paste' }));
+  view.focus();
+}
+
 /**
- * The Text tools menu items for an editor. getView() returns the CodeMirror view;
- * options: { code: true for code files, tabSize, onFormatted(language), toggleComment(view) }.
+ * Paste the HTML source of what is on the clipboard (copied from a web page) instead of its
+ * plain text. Reads the clipboard when the browser allows it; otherwise the next paste in this
+ * editor (⌘V) brings the HTML source.
  */
-export function textToolsMenu(getView, { code = false, tabSize = 4, onFormatted = null, toggleComment = null } = {}) {
+async function pasteHtmlSource(view) {
+  if (navigator.clipboard?.read) {
+    try {
+      const items = await navigator.clipboard.read({ unsanitized: ['text/html'] });
+      const item = items.find((i) => i.types.includes('text/html'));
+      if (!item) {
+        toast('The clipboard holds no web content. Copy part of a web page first.', { timeout: 4000 });
+        return;
+      }
+      insertAtSelection(view, await (await item.getType('text/html')).text());
+      return;
+    } catch {
+      // Not allowed (or not supported): wait for the next paste instead.
+    }
+  }
+  const dom = view.dom;
+  const disarm = () => {
+    dom.removeEventListener('paste', onPaste, true);
+    clearTimeout(timer);
+  };
+  function onPaste(e) {
+    disarm();
+    const html = e.clipboardData?.getData('text/html');
+    if (!html) return; // No HTML: an ordinary paste.
+    e.preventDefault();
+    e.stopPropagation();
+    insertAtSelection(view, html);
+  }
+  const timer = setTimeout(disarm, 60_000);
+  dom.addEventListener('paste', onPaste, true);
+  view.focus();
+  toast(`Press ${modName}+V now to paste the HTML source.`, { timeout: 6000 });
+}
+
+async function askSplitWidth() {
+  const value = await promptDialog({
+    title: 'Split long lines',
+    label: 'Longest line, in characters',
+    value: '80',
+    confirmLabel: 'Split',
+    hint: 'Lines are broken at spaces. A word longer than this stays whole.',
+    maxLength: 4,
+    validate: (text) => (/^\d+$/.test(text) && Number(text) >= 10 && Number(text) <= 1000 ? null : 'Type a number from 10 to 1000.'),
+  });
+  return value ? Number(value) : null;
+}
+
+/**
+ * The Text tools menu items for an editor. getView() returns the CodeMirror view; options:
+ * code (a code file), tabSize, cm (the CodeMirror module), toggleComment(view), onFormatted(language),
+ * fileName, libraryPath (null outside the library), codeBlock() (the code as a Markdown code block).
+ */
+export function textToolsMenu(getView, {
+  code = false, tabSize = 4, cm = null, onFormatted = null, toggleComment = null,
+  fileName = '', libraryPath = null, codeBlock = null,
+} = {}) {
   const view = getView();
   const readOnly = !view || view.state.readOnly;
   const run = (fn, done = null) => () => {
@@ -171,6 +310,34 @@ export function textToolsMenu(getView, { code = false, tabSize = 4, onFormatted 
   const lines = (fn, done = null) => run((v) => editLines(v, fn), done);
   const item = (label, onClick, extra = {}) => ({ label, onClick, disabled: readOnly, ...extra });
   const indent = code ? tabSize : 2;
+  // Copying and looking around also work in a read-only document.
+  const copy = (label, getText, what, extra = {}) => ({
+    label,
+    disabled: !view,
+    ...extra,
+    onClick: async () => {
+      const value = getText();
+      if (!value) {
+        toast('There is nothing to copy.', { timeout: 2000 });
+        return;
+      }
+      const ok = await copyText(value);
+      toast(ok ? `Copied ${what}.` : 'Copying didn’t work in this browser.', { type: ok ? 'info' : 'error', timeout: 2500 });
+    },
+  });
+  const command = (fn) => run((v) => {
+    if (!cm) throw new Error('The editor isn’t ready yet.');
+    return fn(v) !== false;
+  });
+  const onSelection = (fn) => () => {
+    const v = getView();
+    if (!v) return;
+    try {
+      fn(v);
+    } catch (err) {
+      errorToast(err);
+    }
+  };
 
   return [
     { heading: 'Text tools' },
@@ -199,6 +366,23 @@ export function textToolsMenu(getView, { code = false, tabSize = 4, onFormatted 
       ],
     },
     {
+      label: 'Lines',
+      icon: 'lines',
+      disabled: readOnly,
+      submenu: [
+        item('Duplicate', command((v) => cm.copyLineDown(v)), { hint: `${SHIFT}${ALT}↓` }),
+        item('Move up', command((v) => cm.moveLineUp(v)), { hint: `${ALT}↑` }),
+        item('Move down', command((v) => cm.moveLineDown(v)), { hint: `${ALT}↓` }),
+        item('Delete', command((v) => cm.deleteLine(v)), { hint: isMac ? '⇧⌘K' : 'Ctrl+Shift+K' }),
+        'sep',
+        item('Join into one line', lines((ls) => [ls.map((l) => l.trim()).filter(Boolean).join(' ')])),
+        item('Split long lines…', async () => {
+          const width = await askSplitWidth();
+          if (width) run((v) => editLines(v, (ls) => splitLongLines(ls, width)))();
+        }),
+      ],
+    },
+    {
       label: 'Remove lines',
       icon: 'listX',
       disabled: readOnly,
@@ -210,8 +394,6 @@ export function textToolsMenu(getView, { code = false, tabSize = 4, onFormatted 
         item('Repeated lines next to each other', lines((ls) => ls.filter((l, i) => i === 0 || l !== ls[i - 1]))),
         item('Empty lines', lines((ls) => ls.filter((l) => l !== ''))),
         item('Blank lines', lines((ls) => ls.filter((l) => l.trim() !== '')), { hint: 'empty or only spaces' }),
-        'sep',
-        item('Join the lines', lines((ls) => [ls.map((l) => l.trim()).filter(Boolean).join(' ')])),
       ],
     },
     {
@@ -273,6 +455,43 @@ export function textToolsMenu(getView, { code = false, tabSize = 4, onFormatted 
         item(now('iso'), run((v) => v.dispatch(v.state.replaceSelection(now('iso'))))),
       ],
     },
+    'sep',
+    {
+      label: 'Copy',
+      icon: 'copy',
+      disabled: !view,
+      submenu: [
+        copy('File name', () => fileName, 'the file name', { hint: fileName }),
+        libraryPath ? copy('Library path', () => libraryPath, 'the library path', { hint: libraryPath.length > 28 ? `…${libraryPath.slice(-27)}` : libraryPath }) : null,
+        copy('All the text', () => getView()?.state.doc.toString(), 'all the text'),
+        codeBlock ? copy('As a Markdown code block', () => codeBlock(), 'a Markdown code block', { hint: 'selection or all' }) : null,
+      ],
+    },
+    item('Paste HTML source', () => {
+      const v = getView();
+      if (v) pasteHtmlSource(v).catch((err) => errorToast(err));
+    }, { icon: 'paste' }),
+    {
+      label: 'Selection',
+      icon: 'cursorText',
+      disabled: !view,
+      submenu: [
+        { label: 'Search the web', hint: 'DuckDuckGo', onClick: onSelection((v) => {
+          const target = selectionOrWord(v);
+          if (!target?.text.trim()) throw new Error('Select some text first, or put the cursor in a word.');
+          openOutside(`https://duckduckgo.com/?q=${encodeURIComponent(target.text.trim().slice(0, 500))}`);
+        }) },
+        { label: 'Open as a link', onClick: onSelection((v) => {
+          const target = selectionOrWord(v);
+          const url = webAddress(v.state.selection.main.empty ? linkAround(v) : target?.text);
+          if (!url) throw new Error('The selection isn’t a web address. Select one such as https://example.com.');
+          openOutside(url);
+        }) },
+        'sep',
+        { label: 'Next match', hint: 'of the selection', onClick: onSelection((v) => jumpToMatch(v, false)) },
+        { label: 'Previous match', onClick: onSelection((v) => jumpToMatch(v, true)) },
+      ],
+    },
     code && toggleComment ? 'sep' : null,
     code && toggleComment ? item('Comment or uncomment lines', run((v) => {
       if (!toggleComment(v)) throw new Error('The editor doesn’t know how comments are written in this language. Pick a language first.');
@@ -281,4 +500,15 @@ export function textToolsMenu(getView, { code = false, tabSize = 4, onFormatted 
     'sep',
     { note: 'Tools change the selection, or the whole document when nothing is selected.' },
   ];
+}
+
+/** The web address around the cursor (text without spaces), for "Open as a link" with no selection. */
+function linkAround(view) {
+  const { state } = view;
+  const head = state.selection.main.head;
+  const line = state.doc.lineAt(head);
+  const offset = head - line.from;
+  const before = /\S*$/.exec(line.text.slice(0, offset))[0];
+  const after = /^\S*/.exec(line.text.slice(offset))[0];
+  return (before + after).replace(/^[("'<[]+|[)"'>\].,;:!?]+$/g, '');
 }

@@ -103,6 +103,7 @@ export function openAccountMenu(anchor, { onSettings, saveAll }) {
     { heading: `Signed in as ${state.session?.user?.username || ''}` },
     { label: 'Settings', icon: 'sliders', onClick: onSettings },
     { label: 'Change password…', icon: 'key', onClick: () => changePasswordDialog() },
+    { label: 'Export everything as .zip…', icon: 'archive', onClick: () => import('./exporter.js').then((m) => m.exportLibrary()) },
     'sep',
     { label: 'Sign out', icon: 'logOut', onClick: () => signOut(saveAll) },
   ], { align: 'end' });

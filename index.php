@@ -33,12 +33,14 @@ header("Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-$n
   <link rel="stylesheet" href="assets/vendor/katex/katex.css">
   <link rel="stylesheet" href="assets/css/app.css">
   <script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES) ?>">
-    // Apply the saved light or dark theme before the page paints, so it never flashes.
+    // Apply the saved theme and page width before the page paints, so they never flash.
     (function () {
       try {
         var t = localStorage.getItem('mde.theme') || 'system';
         var dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        document.documentElement.dataset.theme = t === 'sepia' ? 'sepia' : dark ? 'dark' : 'light';
+        var w = localStorage.getItem('mde.width');
+        if (w === 'narrow' || w === 'wide' || w === 'full') document.documentElement.dataset.width = w;
         // On a phone the library is a drawer that starts closed.
         if (localStorage.getItem('mde.sidebar') === 'hidden' || window.matchMedia('(max-width: 860px)').matches) {
           document.documentElement.dataset.sidebar = 'hidden';
@@ -63,7 +65,7 @@ header("Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-$n
       <div class="topbar-actions">
         <button type="button" class="btn auth-only" id="new-button" aria-haspopup="menu" title="New document"><span class="btn-label">New</span></button>
         <button type="button" class="btn" id="open-button" title="Open Markdown, text or code files from your computer (Ctrl+O)"><span class="btn-label">Open file</span></button>
-        <button type="button" class="icon-btn" id="theme-button" aria-label="Light or dark theme"></button>
+        <button type="button" class="icon-btn" id="theme-button" aria-label="Theme: light, sepia or dark"></button>
         <button type="button" class="icon-btn auth-only" id="settings-button" title="Settings" aria-label="Settings"></button>
         <button type="button" class="btn btn-primary guest-only" id="signin-button">Sign in</button>
         <button type="button" class="btn btn-quiet auth-only" id="account-button" aria-haspopup="menu"></button>

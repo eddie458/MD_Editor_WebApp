@@ -249,14 +249,28 @@ const PURIFY = {
 };
 
 /**
+ * Pictures from a folder on the computer (a document opened from a folder or .zip): their
+ * links become blob: URLs before the page is shown, so the browser never asks the server for
+ * them. `resolve(src)` resolves with a URL, or null to leave the link alone.
+ */
+async function showLocalImages(root, resolve) {
+  await Promise.all([...root.querySelectorAll('img[src]')].map(async (img) => {
+    const url = await resolve(img.getAttribute('src')).catch(() => null);
+    if (url) img.setAttribute('src', url);
+  }));
+}
+
+/**
  * Render Markdown into `target` (replacing what was there). Diagrams are drawn after the rest
  * appears, unless `waitForDiagrams` (printing, exports). `math`: 'htmlAndMathml' on screen,
- * 'mathml' for HTML exports; `theme` picks the diagram colors.
+ * 'mathml' for HTML exports; `theme` picks the diagram colors. `resolveImage` shows pictures
+ * from a folder on the computer (see showLocalImages).
  */
-export async function renderMarkdown(source, target, { math = 'htmlAndMathml', theme = null, waitForDiagrams = false } = {}) {
+export async function renderMarkdown(source, target, { math = 'htmlAndMathml', theme = null, waitForDiagrams = false, resolveImage = null } = {}) {
   const { md, lib } = await getRenderer();
   const { frontMatter, body } = splitFrontMatter(source);
   const fragment = lib.DOMPurify.sanitize(md.render(body), PURIFY);
+  if (resolveImage) await showLocalImages(fragment, resolveImage);
   enhance(fragment);
   fillTocMarkers(fragment);
   await renderMath(fragment, { output: math });

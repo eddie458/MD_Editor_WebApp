@@ -6,6 +6,7 @@ import { errorToast, h, openDialog } from './ui.js';
 import { icon } from './icons.js';
 import { docHash, fileHash, navigate } from './routes.js';
 import { badgeFor } from './languages.js';
+import { isFullscreen, toggleFullscreen } from './fullscreen.js';
 
 const tabs = []; // { key, kind: 'doc' | 'local', id, title, type, pane, loading }
 let activeKey = 'home';
@@ -41,6 +42,7 @@ export function initTabs({ tabbar, panes, homeView }) {
   on('reload-doc', (key) => reload(key));
   on('close-tab', (key) => closeTab(key));
   on('replace-tab', ({ key, id }) => replaceTab(key, id));
+  on('replace-local', ({ key, file }) => replaceLocal(key, file));
   render();
 }
 
@@ -80,6 +82,8 @@ export function activate(key) {
   const tab = key === 'home' ? null : find(key);
   if (!tab) key = 'home';
   activeKey = key;
+  // Full-screen reading is for a document; the library shows with everything around it.
+  if (key === 'home' && isFullscreen()) toggleFullscreen(false);
   home.el.hidden = key !== 'home';
   for (const t of tabs) {
     if (t.pane) t.pane.el.hidden = t.key !== key;
@@ -215,6 +219,20 @@ function replaceTab(key, id) {
   }
   if (activeKey === key) activeKey = 'home';
   navigate(docHash(id), { replace: true });
+}
+
+/** Show a file from the computer again in its own tab, read another way (encoding or type). */
+function replaceLocal(key, file) {
+  const tab = find(key);
+  if (!tab || tab.kind !== 'local') return;
+  const pane = DocumentPane.fromFile(file);
+  tab.pane?.destroy();
+  tabs.splice(tabs.indexOf(tab), 1, { key: pane.key, kind: 'local', id: null, title: pane.title, type: pane.type, pane, loading: null });
+  pane.onUpdate(() => render());
+  panesEl.append(pane.el);
+  pane.mount().catch((err) => errorToast(err, 'The file could not be shown.'));
+  if (activeKey === key) activeKey = 'home';
+  navigate(fileHash(pane.key), { replace: true });
 }
 
 async function reload(key) {

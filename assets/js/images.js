@@ -51,8 +51,12 @@ async function shrink(file, limit) {
   throw new Error(`This image is too large for the server (up to ${formatBytes(limit)}), even after shrinking it.`);
 }
 
-/** Upload an image for a document. Resolves with { url, name, mime, size, width, height }. */
-export async function uploadImage(file, documentId) {
+/**
+ * Upload an image for a document. Resolves with { url, name, mime, size, width, height }. The
+ * server keeps one copy of each picture, so uploading one again gives the same name. `quiet`
+ * leaves out the "Uploading…" note (imports show their own progress).
+ */
+export async function uploadImage(file, documentId, { quiet = false } = {}) {
   if (!isImageFile(file)) {
     throw new Error('Only PNG, JPEG, GIF and WebP images can be added.');
   }
@@ -68,7 +72,7 @@ export async function uploadImage(file, documentId) {
   const form = new FormData();
   form.append('file', blob, `${stripExt(file.name) || 'image'}.${ext}`);
   if (documentId) form.append('document_id', String(documentId));
-  const notice = blob.size > 400 * 1024 ? toast('Uploading the image…', { timeout: 0 }) : null;
+  const notice = blob.size > 400 * 1024 && !quiet ? toast('Uploading the image…', { timeout: 0 }) : null;
   try {
     const result = await api.upload('media.upload', form);
     return result.media;

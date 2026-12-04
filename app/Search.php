@@ -59,7 +59,7 @@ final class Search
     }
 
     /**
-     * @param array<string, mixed> $filters type, folder, tag
+     * @param array<string, mixed> $filters type, folder, tag, since (see Documents::cleanSince)
      * @return list<array<string, mixed>>
      */
     public function run(string $input, array $filters = [], int $limit = 50): array
@@ -82,6 +82,11 @@ final class Search
         if (!empty($filters['tag'])) {
             $where[] = 'd.id IN (SELECT document_id FROM document_tags WHERE tag_id = ?)';
             $params[] = (int)$filters['tag'];
+        }
+        $since = Documents::cleanSince($filters['since'] ?? null);
+        if ($since !== null) {
+            $where[] = 'd.updated_at >= ?';
+            $params[] = $since;
         }
         $limit = max(1, min($limit, 200));
 

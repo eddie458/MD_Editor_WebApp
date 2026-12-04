@@ -4,7 +4,7 @@ import { applySession, emit, on, refreshLibrary, signedIn, state } from './state
 import { debounce, errorToast, h, isEditable, modKey, openMenu, promptDialog, toast } from './ui.js';
 import { icon, setIcon } from './icons.js';
 import { initTheme } from './theme.js';
-import { readLocalFile, stripExt, typeForName } from './files.js';
+import { fileNameFor, readLocalFile, stripExt, toLf, typeForName } from './files.js';
 import { isImageFile } from './images.js';
 import { HomeView, Sidebar } from './library.js';
 import * as tabs from './tabs.js';
@@ -237,6 +237,9 @@ function wireTopbar() {
       { label: 'Code file…', icon: 'fileCode', onClick: () => createDocument('code') },
       'sep',
       { label: 'Folder…', icon: 'folderPlus', onClick: () => createFolder(currentFolderId()) },
+      'sep',
+      { label: 'Import a folder…', icon: 'folderInput', onClick: () => import('./importer.js').then((m) => m.importFolder()) },
+      { label: 'Import a .zip file…', icon: 'archive', onClick: () => import('./importer.js').then((m) => m.importZip()) },
     ], { align: 'end' });
   });
   $('open-button').addEventListener('click', () => $('file-input').click());
@@ -378,6 +381,16 @@ function wireFiles() {
     if (files.length && files.every(isImageFile) && overImageTarget(e)) return; // The editor adds the images.
     e.preventDefault();
     e.stopPropagation();
+    // Folders and .zip files (and many files at once) are imported, or opened with their
+    // pictures. The entries can only be read during the drop event itself.
+    const entries = [...(e.dataTransfer.items || [])]
+      .filter((item) => item.kind === 'file')
+      .map((item) => item.webkitGetAsEntry?.())
+      .filter(Boolean);
+    if (entries.some((entry) => entry.isDirectory) || files.some((f) => /\.zip$/i.test(f.name)) || files.length > 20) {
+      import('./importer.js').then((m) => m.importDropped(entries, files)).catch((err) => errorToast(err));
+      return;
+    }
     if (files.length && files.every(isImageFile)) {
       toast(signedIn() ? 'To add images, open a Markdown document in Edit or Source view and drop them there.' : 'Pictures can’t be opened as documents. Drop Markdown, text or code files.', { type: 'warning' });
       return;
@@ -389,6 +402,76 @@ function wireFiles() {
     if (hasFiles(e) && !e.defaultPrevented) e.preventDefault();
   });
   window.addEventListener('dragend', hide);
+
+  // Paste onto the page (not into an editor or a field) to open what is on the clipboard: text
+  // or a web page's formatted text as a new Markdown document, files as files from the computer.
+  document.addEventListener('paste', (e) => {
+    if (e.defaultPrevented || isEditable(e.target) || isEditable(document.activeElement)) return;
+    if (document.querySelector('dialog[open], .menu, .popover')) return;
+    const data = e.clipboardData;
+    if (!data) return;
+    const files = [...data.files];
+    if (files.length) {
+      e.preventDefault();
+      if (files.every(isImageFile)) {
+        toast('Pictures can’t be opened as documents. Paste text, or Markdown, text or code files.', { type: 'warning' });
+      } else {
+        openFiles(files);
+      }
+      return;
+    }
+    const plain = data.getData('text/plain');
+    const html = data.getData('text/html');
+    if (!plain.trim() && !html.trim()) return;
+    e.preventDefault();
+    openPasted(plain, html).catch((err) => errorToast(err, 'The pasted text could not be opened.'));
+  });
+}
+
+let pastedCount = 0;
+
+/** Pasted text as a new Markdown document from the computer (nothing is uploaded until saved). */
+async function openPasted(plain, html) {
+  let markdown = plain;
+  if (html) {
+    const { htmlToMarkdown, richHtml } = await import('./paste.js');
+    const rich = richHtml(html);
+    if (rich) markdown = (await htmlToMarkdown(rich)) || plain;
+  }
+  const content = toLf(markdown);
+  if (!content.trim()) return;
+  const size = new Blob([content]).size;
+  if (size > state.limits.document) {
+    toast('The pasted text is too long to open as a document.', { type: 'error' });
+    return;
+  }
+  const title = pastedTitle(content) || `Pasted text${++pastedCount > 1 ? ` ${pastedCount}` : ''}`;
+  tabs.openLocal({
+    name: fileNameFor(title, 'md'),
+    title,
+    type: 'markdown',
+    ext: 'md',
+    language: null,
+    content,
+    eol: 'lf',
+    mixedEol: false,
+    encoding: 'utf-8',
+    size,
+    pasted: true,
+  });
+}
+
+/** A title from the first heading, or else the first line, of pasted Markdown. */
+function pastedTitle(text) {
+  const heading = /^#{1,6}[ \t]+(.+?)[ \t#]*$/m.exec(text);
+  const line = heading ? heading[1] : (text.split('\n').find((l) => l.trim()) || '');
+  const clean = line
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`~#>|]+/g, '')
+    .replace(/^\s*(?:[-+]|\d+[.)])\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean.length > 60 ? `${clean.slice(0, 59).trimEnd()}…` : clean;
 }
 
 // ------------------------------------------------------------------ Keys and window events
@@ -418,7 +501,7 @@ function wireKeyboard() {
       const mode = pane?.editor?.mode;
       if (pane?.editor && mode !== 'read' && !document.querySelector('dialog[open]')) {
         e.preventDefault();
-        pane.editor.openSearch();
+        pane.openSearch();
       }
       return;
     }

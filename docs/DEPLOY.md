@@ -101,15 +101,51 @@ Everything you create lives in `md-data`:
 | `versions/` | Earlier copies of documents, saved automatically before changes overwrite them. |
 | `sessions/`, `logs/` | Sign-in sessions and the PHP error log. |
 
-To back up:
+To back up, either:
 
-1. In File Manager, right-click `md-data` and choose **Compress**.
-2. Download the archive.
+- **From the app**: **Export everything as .zip** (in the account menu, or **Settings → Backup**)
+  downloads your documents in their folders, with their pictures, tags, favorites, locks and
+  dates, as one `.zip`. **New → Import a .zip file…** brings it all back, here or on another MD
+  Editor. It leaves out the trash, the version history, your settings and your account.
+- **Everything, from hPanel**:
+  1. In File Manager, right-click `md-data` and choose **Compress**.
+  2. Download the archive.
 
 Do it now and then, and before big changes. A backup taken while you are not editing is the
-most consistent. Backup and export tools inside the app come in Phase 3.
+most consistent.
 
-To restore, upload the archive next to `public_html` and extract it in place of `md-data`.
+To restore the hPanel archive, upload it next to `public_html` and extract it in place of
+`md-data`.
+
+## The trash, and an optional cron job
+
+Documents in the trash are deleted for good after 30 days. The app does this by itself once a
+day, when the library is opened, so there is nothing to set up. A cron job makes it happen on
+time even on days you don't open the app:
+
+1. In hPanel, open **Advanced → Cron Jobs**.
+2. Create a **Custom** cron job with this command, using your own account folder and subdomain
+   folder:
+
+   ```bash
+   /usr/bin/php /home/u123456789/domains/example.com/public_html/notes/app/cron.php
+   ```
+
+   File Manager shows the account folder (`u123456789`) at the top of its folder path.
+3. Set it to run once a day, for example at 03:00, and save it.
+
+Each run prints one line, such as `deleted 2 documents that had been in the trash for more than
+30 days`. The script refuses to run from the web.
+
+To keep documents in the trash longer, or until you empty it yourself, open
+`md-data/config.php` in File Manager and add this line just above the last line (`);`):
+
+```php
+  'trash_days' => 90,
+```
+
+`0` keeps the trash until you empty it, and any number of days up to 3650 works. The trash
+screen and the cron job both follow it.
 
 ## Troubleshooting
 

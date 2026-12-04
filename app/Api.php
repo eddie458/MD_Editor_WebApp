@@ -29,10 +29,16 @@ final class Api
         'document.save' => ['POST', 'documentSave', true, false],
         'document.update' => ['POST', 'documentUpdate', true, false],
         'document.duplicate' => ['POST', 'documentDuplicate', true, false],
+        'document.convert' => ['POST', 'documentConvert', true, false],
         'document.trash' => ['POST', 'documentTrash', true, false],
         'document.restore' => ['POST', 'documentRestore', true, false],
         'document.purge' => ['POST', 'documentPurge', true, false],
         'trash.empty' => ['POST', 'trashEmpty', true, false],
+        'versions' => ['GET', 'versions', true, false],
+        'version' => ['GET', 'version', true, false],
+        'version.restore' => ['POST', 'versionRestore', true, false],
+        'export.list' => ['GET', 'exportList', true, false],
+        'export.contents' => ['GET', 'exportContents', true, false],
 
         'folder.create' => ['POST', 'folderCreate', true, false],
         'folder.update' => ['POST', 'folderUpdate', true, false],
@@ -41,6 +47,7 @@ final class Api
         'tag.delete' => ['POST', 'tagDelete', true, false],
 
         'media.upload' => ['POST', 'mediaUpload', true, false],
+        'media.find' => ['POST', 'mediaFind', true, false],
         'settings' => ['GET', 'settings', true, false],
         'settings.save' => ['POST', 'settingsSave', true, false],
     ];
@@ -139,7 +146,11 @@ final class Api
             'user' => $this->user !== null ? ['username' => $this->user['username']] : null,
             'csrf' => $this->csrf,
             'version' => MDE_VERSION,
-            'limits' => ['upload' => Media::maxUpload(), 'document' => Documents::MAX_BYTES],
+            'limits' => [
+                'upload' => Media::maxUpload(),
+                'document' => Documents::MAX_BYTES,
+                'trash_days' => (new Documents($this->app))->trashDays(),
+            ],
             'settings' => $this->user !== null ? (new Settings($this->app))->all() : null,
         ];
     }
@@ -178,6 +189,7 @@ final class Api
     /** @return array<string, mixed> */
     private function library(): array
     {
+        (new Documents($this->app))->purgeExpiredDaily();
         return [
             'folders' => (new Folders($this->app))->all(),
             'tags' => (new Tags($this->app))->all(),
@@ -232,6 +244,12 @@ final class Api
     }
 
     /** @return array<string, mixed> */
+    private function documentConvert(): array
+    {
+        return ['document' => (new Documents($this->app))->convert($this->int('id'), $this->body['type'] ?? null)];
+    }
+
+    /** @return array<string, mixed> */
     private function documentDuplicate(): array
     {
         return ['document' => (new Documents($this->app))->duplicate($this->int('id'))];
@@ -261,6 +279,48 @@ final class Api
     private function trashEmpty(): array
     {
         return ['deleted' => (new Documents($this->app))->emptyTrash()];
+    }
+
+    // ------------------------------------------------------------------ Version history and export
+
+    /** @return array<string, mixed> */
+    private function versions(): array
+    {
+        return (new Documents($this->app))->versions($this->int('id'));
+    }
+
+    /** @return array<string, mixed> */
+    private function version(): array
+    {
+        return (new Documents($this->app))->version($this->int('id'), $this->int('version'));
+    }
+
+    /** @return array<string, mixed> */
+    private function versionRestore(): array
+    {
+        $base = $this->body['base_hash'] ?? null;
+        return (new Documents($this->app))->restoreVersion(
+            $this->int('id'),
+            $this->int('version'),
+            is_string($base) && $base !== '' ? $base : null,
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private function exportList(): array
+    {
+        return [
+            'documents' => (new Documents($this->app))->exportList(),
+            'folders' => (new Folders($this->app))->all(),
+            'media' => (object)(new Media($this->app))->originalNames(),
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function exportContents(): array
+    {
+        $ids = explode(',', (string)($_GET['ids'] ?? ''));
+        return ['documents' => (new Documents($this->app))->contents(array_map('intval', $ids))];
     }
 
     // ------------------------------------------------------------------ Folders and tags
@@ -309,6 +369,12 @@ final class Api
             throw new HttpError(413, 'too_large', 'That image is bigger than this server accepts (' . round(Http::uploadLimit() / 1024 / 1024, 1) . ' MB).');
         }
         return ['media' => (new Media($this->app))->upload($_FILES['file'] ?? null, $_POST['document_id'] ?? null)];
+    }
+
+    /** @return array<string, mixed> */
+    private function mediaFind(): array
+    {
+        return ['media' => (new Media($this->app))->find($this->body['items'] ?? null)];
     }
 
     /** @return array<string, mixed> */

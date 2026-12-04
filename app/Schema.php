@@ -77,7 +77,7 @@ final class Schema
             )',
             'CREATE INDEX document_tags_tag ON document_tags (tag_id)',
 
-            // Snapshots taken before saves; the history screen arrives in Phase 3.
+            // Snapshots taken before saves, shown on the version history screen.
             'CREATE TABLE versions (
                 id INTEGER PRIMARY KEY,
                 document_id INTEGER NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
@@ -112,6 +112,16 @@ final class Schema
         // Phase 2: a document can be locked against editing (code files, finished notes).
         2 => [
             'ALTER TABLE documents ADD COLUMN locked INTEGER NOT NULL DEFAULT 0',
+        ],
+        // Phase 3: when the text in each snapshot was saved (created_at is when it was replaced).
+        3 => [
+            'ALTER TABLE versions ADD COLUMN content_at TEXT',
+        ],
+        // Phase 3: a fingerprint (SHA-256) of each picture, so the same picture is stored once
+        // and importing a folder or .zip again can tell which pictures are already here.
+        4 => [
+            'ALTER TABLE media ADD COLUMN hash TEXT',
+            'CREATE INDEX media_hash ON media (hash)',
         ],
     ];
 

@@ -195,6 +195,156 @@ export async function exportHtml(info, options = {}) {
   downloadText(html, fileNameFor(info.title, 'html'), 'text/html');
 }
 
+// ------------------------------------------------------------------ Copy as formatted text
+
+/**
+ * Copy a Markdown document as formatted text, for an email, Word or Google Docs: headings,
+ * lists, links, tables and code keep their look, and diagrams become pictures. Plain-text
+ * places get the Markdown itself. Call it straight from a click: browsers only let a page
+ * write to the clipboard while it handles one. Resolves true when the text was copied.
+ */
+export function copyFormatted(info) {
+  const rendered = renderForClipboard(info);
+  rendered.catch(() => {});
+  const blob = (key, type) => rendered.then((r) => new Blob([r[key]], { type }));
+  let item = null;
+  try {
+    if (window.ClipboardItem && navigator.clipboard?.write) {
+      item = new ClipboardItem({ 'text/html': blob('html', 'text/html'), 'text/plain': blob('text', 'text/plain') });
+    }
+  } catch {
+    item = null; // This browser doesn't take promises in a ClipboardItem.
+  }
+  if (!item) return rendered.then(copyWithEvent);
+  return navigator.clipboard.write([item]).then(() => true, async () => copyWithEvent(await rendered));
+}
+
+/** The older way to put formatted text on the clipboard: answer the copy event ourselves. */
+function copyWithEvent({ html, text }) {
+  let done = false;
+  const onCopy = (e) => {
+    e.clipboardData.setData('text/html', html);
+    e.clipboardData.setData('text/plain', text);
+    e.preventDefault();
+    done = true;
+  };
+  document.addEventListener('copy', onCopy, true);
+  try {
+    document.execCommand('copy');
+  } catch {
+    done = false;
+  } finally {
+    document.removeEventListener('copy', onCopy, true);
+  }
+  return done;
+}
+
+async function renderForClipboard(info) {
+  const article = h('article', { class: 'md-body' });
+  const holder = h('div', { class: 'export-staging', 'aria-hidden': 'true' }, article);
+  document.body.append(holder);
+  try {
+    await renderMarkdown(info.content, article, { math: 'mathml', theme: 'light', waitForDiagrams: true });
+    await imagesLoaded(article);
+    cleanForExport(article);
+    for (const el of article.querySelectorAll('.code-lang')) el.remove();
+    // Email and Word drop check boxes; a ☐ or ☑ says the same.
+    for (const box of article.querySelectorAll('input[type="checkbox"]')) box.replaceWith(box.checked ? '☑ ' : '☐ ');
+    await diagramsToPictures(article);
+    await embedImages(article);
+    inlineStyles(article);
+    return { html: `<div>${article.innerHTML}</div>`, text: info.content };
+  } finally {
+    holder.remove();
+  }
+}
+
+/** Diagrams (SVG) as PNG pictures, which email and Word show. A diagram that can't be drawn stays SVG. */
+async function diagramsToPictures(root) {
+  for (const svg of root.querySelectorAll('.diagram svg')) {
+    try {
+      const box = svg.getBoundingClientRect();
+      const width = Math.round(box.width);
+      const height = Math.round(box.height);
+      if (!width || !height) continue;
+      const copy = svg.cloneNode(true);
+      copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      copy.setAttribute('width', String(width));
+      copy.setAttribute('height', String(height));
+      const img = new Image();
+      img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(copy))}`;
+      await img.decode();
+      const scale = 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = width * scale;
+      canvas.height = height * scale;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      svg.replaceWith(h('img', { src: canvas.toDataURL('image/png'), width: String(width), height: String(height), alt: 'Diagram' }));
+    } catch {
+      // A browser that won't draw this SVG on a canvas: the SVG stays (Word shows it; email may not).
+    }
+  }
+}
+
+// Styles written on each element, since email programs and word processors drop style sheets.
+const MONO = 'Menlo, Consolas, "Courier New", monospace';
+const CLIPBOARD_STYLES = [
+  ['h1', 'font-size:2em;font-weight:600;line-height:1.25;margin:0.8em 0 0.5em'],
+  ['h2', 'font-size:1.5em;font-weight:600;line-height:1.25;margin:0.8em 0 0.5em'],
+  ['h3', 'font-size:1.25em;font-weight:600;line-height:1.3;margin:0.8em 0 0.4em'],
+  ['h4, h5', 'font-size:1em;font-weight:600;margin:0.8em 0 0.4em'],
+  ['h6', 'font-size:0.9em;font-weight:600;color:#59616b;margin:0.8em 0 0.4em'],
+  ['p, dl, details, figure', 'margin:0 0 1em'],
+  ['ul, ol', 'margin:0 0 1em;padding-left:1.8em'],
+  ['li > ul, li > ol', 'margin:0.25em 0 0'],
+  ['a', 'color:#0969da'],
+  ['blockquote', 'margin:0 0 1em;padding:0 1em;color:#59616b;border-left:4px solid #cdd2d9'],
+  ['code', `font-family:${MONO};font-size:0.9em;background:#f4f5f7;padding:0.1em 0.3em;border-radius:4px`],
+  ['pre', `margin:0 0 1em;padding:12px 14px;background:#f4f5f7;border-radius:6px;font-family:${MONO};font-size:0.9em;line-height:1.45;white-space:pre-wrap`],
+  ['pre code', 'background:none;padding:0;font-size:1em;border-radius:0'],
+  ['table', 'border-collapse:collapse;margin:0 0 1em'],
+  ['th', 'border:1px solid #cdd2d9;padding:6px 12px;background:#f3f4f6;font-weight:600;text-align:left'],
+  ['td', 'border:1px solid #cdd2d9;padding:6px 12px'],
+  ['img', 'max-width:100%;height:auto'],
+  ['hr', 'border:0;border-top:2px solid #e3e6ea;margin:1.5em 0'],
+  ['mark', 'background:#fff1a8'],
+  ['.markdown-alert', 'margin:0 0 1em;padding:0.5em 1em;border-left:4px solid #2f6feb'],
+  ['.markdown-alert-tip', 'border-left-color:#1a7f37'],
+  ['.markdown-alert-important', 'border-left-color:#8250df'],
+  ['.markdown-alert-warning', 'border-left-color:#9a6700'],
+  ['.markdown-alert-caution', 'border-left-color:#cf222e'],
+  ['.markdown-alert-title', 'font-weight:600;margin:0 0 4px'],
+  ['.markdown-alert-title svg', 'display:none'],
+  ['.toc, .fm-card', 'margin:0 0 1.5em;padding:10px 16px;border:1px solid #e3e6ea;border-radius:8px;background:#f9fafb'],
+  ['.footnotes', 'font-size:0.9em;color:#59616b'],
+  ['.math-display, .math-paragraph, .diagram', 'display:block;margin:1em 0;text-align:center'],
+  ['.hljs-keyword, .hljs-selector-tag, .hljs-doctag, .hljs-template-tag, .tok-keyword', 'color:#cf222e'],
+  ['.hljs-string, .hljs-regexp, .hljs-template-variable, .tok-string', 'color:#0a3069'],
+  ['.hljs-number, .hljs-literal, .hljs-symbol, .tok-number', 'color:#0550ae'],
+  ['.hljs-comment, .hljs-quote, .tok-comment', 'color:#6e7781;font-style:italic'],
+  ['.hljs-title, .hljs-section, .tok-function', 'color:#8250df'],
+  ['.hljs-title.class_, .hljs-type, .hljs-built_in, .tok-type', 'color:#953800'],
+  ['.hljs-attr, .hljs-attribute, .hljs-property, .hljs-selector-class, .hljs-selector-id, .tok-property', 'color:#0550ae'],
+  ['.hljs-name, .hljs-tag, .hljs-selector-pseudo, .tok-tag', 'color:#116329'],
+  ['.hljs-meta, .tok-meta', 'color:#6e7781'],
+  ['.hljs-addition', 'color:#116329;background:#dafbe1'],
+  ['.hljs-deletion', 'color:#82071e;background:#ffebe9'],
+  ['.hljs-emphasis', 'font-style:italic'],
+  ['.hljs-strong', 'font-weight:700'],
+];
+
+function inlineStyles(root) {
+  for (const [selector, css] of CLIPBOARD_STYLES) {
+    for (const el of root.querySelectorAll(selector)) {
+      const own = el.getAttribute('style');
+      el.setAttribute('style', own ? `${own};${css}` : css);
+    }
+  }
+}
+
 // The stylesheet inside exported pages: light colors, readable on screen and on paper.
 const EXPORT_CSS = `
 *, *::before, *::after { box-sizing: border-box; }

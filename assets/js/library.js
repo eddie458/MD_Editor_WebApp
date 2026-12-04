@@ -12,6 +12,21 @@ import { languageOf } from './languages.js';
 const DOC_DRAG_TYPE = 'application/x-mde-document';
 const DOC_ICONS = { markdown: 'markdown', text: 'text', code: 'fileCode' };
 
+/** The library's date filter: documents edited since then. */
+const SINCE_LABELS = { '': 'Any time', today: 'Today', '7d': 'Past week', '30d': 'Past month', '12m': 'Past year' };
+
+/** The time a date filter starts, as the server stores times ("2026-12-01T08:00:00Z"); null for any time. */
+function sinceTime(choice) {
+  const now = new Date();
+  let from;
+  if (choice === 'today') from = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  else if (choice === '7d') from = new Date(now.getTime() - 7 * 86_400_000);
+  else if (choice === '30d') from = new Date(now.getTime() - 30 * 86_400_000);
+  else if (choice === '12m') from = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate(), now.getHours(), now.getMinutes());
+  else return null;
+  return from.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
 const VIEW_TITLES = {
   all: 'All documents',
   favorites: 'Favorites',
@@ -19,6 +34,22 @@ const VIEW_TITLES = {
   unfiled: 'Unfiled',
   trash: 'Trash',
 };
+
+/** Open a document in its tab, then do something with it (history, compare). */
+async function openThen(id, fn) {
+  navigate(docHash(id));
+  const { openDoc } = await import('./tabs.js');
+  const pane = await openDoc(id);
+  if (pane) fn(pane);
+}
+
+/** Whole days left before a document in the trash is deleted for good (null: kept until emptied). */
+function daysLeft(trashedAt) {
+  const days = state.limits?.trash_days ?? 30;
+  if (!days || !trashedAt) return null;
+  const end = new Date(trashedAt).getTime() + days * 86_400_000;
+  return Math.max(0, Math.ceil((end - Date.now()) / 86_400_000));
+}
 
 function iconButton(name, label, onClick, className = '') {
   return h('button', { type: 'button', class: `icon-btn icon-btn-small ${className}`, title: label, 'aria-label': label, onClick }, icon(name, 15));
@@ -220,6 +251,22 @@ export class HomeView {
     return store.get('list.type', '');
   }
 
+  /** '' for any time, or today, 7d, 30d, 12m: documents edited since then. */
+  get since() {
+    const value = store.get('list.since', '');
+    return Object.hasOwn(SINCE_LABELS, value) ? value : '';
+  }
+
+  /** List or grid. */
+  get layout() {
+    return store.get('list.layout', 'list') === 'grid' ? 'grid' : 'list';
+  }
+
+  /** The date filter applies everywhere but the trash (where the date is when it was deleted). */
+  sinceApplies() {
+    return this.route.view !== 'trash';
+  }
+
   /** Show a library route (or the welcome screen before sign-in). */
   show(route) {
     const changed = JSON.stringify(route) !== JSON.stringify(this.route);
@@ -243,10 +290,12 @@ export class HomeView {
     if (!this.docs.length || this.loadedRoute !== JSON.stringify(r)) this.renderLoading();
     try {
       let docs;
+      const since = this.sinceApplies() ? sinceTime(this.since) : null;
       if (r.view === 'search') {
-        docs = r.q.trim() ? (await api.get('search', { q: r.q, type })).results : [];
+        docs = r.q.trim() ? (await api.get('search', { q: r.q, type, ...(since ? { since } : {}) })).results : [];
       } else {
         const params = { type };
+        if (since) params.since = since;
         const sort = this.sort;
         if (r.view === 'folder' || r.view === 'unfiled') Object.assign(params, { view: 'folder', folder: r.view === 'folder' ? r.id : 0 });
         else if (r.view === 'tag') Object.assign(params, { view: 'tag', tag: r.id });
@@ -301,6 +350,17 @@ export class HomeView {
     h('option', { value: 'text', selected: this.typeFilter === 'text', text: 'Text' }),
     h('option', { value: 'code', selected: this.typeFilter === 'code', text: 'Code' })));
 
+    if (this.sinceApplies()) {
+      controls.append(h('select', {
+        'aria-label': 'Edited',
+        title: 'Edited',
+        onChange: (e) => {
+          store.set('list.since', e.target.value);
+          this.load();
+        },
+      }, Object.entries(SINCE_LABELS).map(([value, label]) => h('option', { value, selected: this.since === value, text: label }))));
+    }
+
     if (!['recent', 'trash', 'search'].includes(r.view)) {
       controls.append(h('select', {
         'aria-label': 'Sort by',
@@ -326,6 +386,18 @@ export class HomeView {
         onClick: () => actions.emptyTrash(n),
       }, icon('trash', 15), 'Empty trash'));
     }
+    controls.append(h('div', { class: 'seg layout-switch', role: 'group', 'aria-label': 'Layout' },
+      [['list', 'list', 'List'], ['grid', 'grid', 'Grid']].map(([value, iconName, label]) => h('button', {
+        type: 'button',
+        title: label,
+        'aria-label': label,
+        'aria-pressed': String(this.layout === value),
+        onClick: () => {
+          if (this.layout === value) return;
+          store.set('list.layout', value);
+          this.render();
+        },
+      }, icon(iconName, 15)))));
 
     const header = h('div', { class: 'home-header' },
       h('div', { class: 'home-title' }, h('h1', { text: this.title() }), h('span', { class: 'count', text: countText })),
@@ -360,13 +432,18 @@ export class HomeView {
     if (!this.docs.length && !subfolders.length) {
       inner.append(this.emptyState());
     } else {
-      const list = h('ul', { class: 'doc-list' });
+      const list = h('ul', { class: `doc-list${this.layout === 'grid' ? ' doc-grid' : ''}` });
       for (const folder of subfolders) list.append(this.folderRow(folder));
       for (const doc of this.docs) list.append(this.docRow(doc));
       inner.append(list);
     }
     if (r.view !== 'trash') {
-      inner.append(h('p', { class: 'drop-hint', text: `Drop Markdown, text or code files anywhere to open them · ${modName}+O opens files from your computer` }));
+      inner.append(h('p', { class: 'drop-hint', text: `Drop Markdown, text or code files anywhere to open them, or a folder or .zip to import it · paste Markdown text (${modName}+V) · ${modName}+O opens files from your computer` }));
+    } else {
+      const days = state.limits?.trash_days ?? 30;
+      inner.append(h('p', { class: 'drop-hint', text: days
+        ? `Documents in the trash are deleted for good after ${formatNumber(days)} days. Until then you can restore them.`
+        : 'Documents stay in the trash until you empty it.' }));
     }
     this.el.replaceChildren(inner);
   }
@@ -399,6 +476,15 @@ export class HomeView {
 
     const meta = h('div', { class: 'doc-meta' });
     meta.append(h('span', { text: trash ? `Deleted ${formatRelative(doc.trashed_at)}` : `Edited ${formatRelative(doc.updated_at)}` }));
+    if (trash) {
+      const left = daysLeft(doc.trashed_at);
+      if (left !== null) {
+        meta.append(h('span', {
+          class: left <= 3 ? 'doc-expiry soon' : 'doc-expiry',
+          text: left === 0 ? 'Deleted for good today' : `Deleted for good in ${formatNumber(left)} day${left === 1 ? '' : 's'}`,
+        }));
+      }
+    }
     if (doc.locked) meta.append(h('span', { class: 'doc-locked-mark', title: 'Locked' }, icon('lock', 12), 'Locked'));
     if (doc.type === 'code') meta.append(h('span', { class: 'doc-language', text: languageOf(doc) || 'Plain text' }));
     meta.append(h('span', { text: doc.type === 'markdown' ? `${formatNumber(doc.words)} words` : formatBytes(doc.size) }));
@@ -447,8 +533,8 @@ export class HomeView {
         if (e.target !== row) return;
         if (e.key === 'Enter') open();
         else if (e.key === 'Delete' && !trash) actions.trashDocument(doc);
-        else if (e.key === 'ArrowDown') row.nextElementSibling?.focus();
-        else if (e.key === 'ArrowUp') row.previousElementSibling?.focus();
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') row.nextElementSibling?.focus();
+        else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') row.previousElementSibling?.focus();
         else return;
         e.preventDefault();
       },
@@ -488,6 +574,9 @@ export class HomeView {
       { label: 'Tags…', icon: 'tag', onClick: () => actions.editTags(doc) },
       { label: 'Make a copy', icon: 'copy', onClick: () => actions.duplicateDocument(doc) },
       'sep',
+      { label: 'Version history…', icon: 'history', onClick: () => openThen(doc.id, (pane) => pane.openHistory()) },
+      { label: 'Compare with…', icon: 'compare', onClick: () => openThen(doc.id, (pane) => pane.compareWith()) },
+      'sep',
       { label: doc.type === 'code' ? `Download ${doc.title}` : `Download (.${doc.ext})`, icon: 'download', onClick: () => actions.downloadDocument(doc) },
       { label: 'Download as…', icon: 'download', hint: 'encoding, line endings', onClick: () => actions.exportDocument(doc) },
       'sep',
@@ -505,6 +594,19 @@ export class HomeView {
       h('button', { type: 'button', class: 'btn', onClick: () => this.callbacks.onNew('text', folderId) }, icon('text', 15), 'New text document'),
       h('button', { type: 'button', class: 'btn', onClick: () => this.callbacks.onNew('code', folderId) }, icon('fileCode', 15), 'New code file'),
     ];
+    const filtered = (this.typeFilter || (this.sinceApplies() && this.since)) && !(r.view === 'search' && !r.q.trim());
+    if (filtered) {
+      return box('search', 'Nothing matches the filters', 'No documents here are of that type or were edited in that time.',
+        h('button', {
+          type: 'button',
+          class: 'btn',
+          onClick: () => {
+            store.set('list.type', '');
+            store.set('list.since', '');
+            this.load();
+          },
+        }, 'Show all documents'));
+    }
     switch (r.view) {
       case 'favorites':
         return box('star', 'No favorites yet', 'Star a document to find it here quickly.');
@@ -513,7 +615,9 @@ export class HomeView {
       case 'unfiled':
         return box('files', 'Every document is in a folder', 'Documents that aren’t in any folder show up here.');
       case 'trash':
-        return box('trash', 'The trash is empty', 'Deleted documents stay here until you empty the trash.');
+        return box('trash', 'The trash is empty', (state.limits?.trash_days ?? 30)
+          ? `Deleted documents stay here for ${formatNumber(state.limits?.trash_days ?? 30)} days, so you can restore them.`
+          : 'Deleted documents stay here until you empty the trash.');
       case 'tag':
         return box('hash', 'No documents with this tag', 'Add tags to documents from their ⋯ menu.');
       case 'folder':
@@ -534,7 +638,7 @@ export class HomeView {
       h('div', { class: 'dropzone' },
         icon('markdown', 44),
         h('h1', { text: 'Open a Markdown, text or code file' }),
-        h('p', { text: 'Drop .md, .txt or code files anywhere on this page, or choose them from your computer. They open right here in your browser — nothing is uploaded, and code is never run.' }),
+        h('p', { text: `Drop .md, .txt or code files anywhere on this page, choose them from your computer, or paste Markdown text with ${modName}+V. They open right here in your browser — nothing is uploaded, and code is never run.` }),
         h('div', { class: 'empty-actions' },
           h('button', { type: 'button', class: 'btn btn-primary btn-large', onClick: () => this.callbacks.onOpenFiles() }, icon('upload', 16), 'Choose files'),
           h('button', { type: 'button', class: 'btn btn-large', onClick: () => this.callbacks.onSignIn() }, icon('lock', 16), 'Sign in')),

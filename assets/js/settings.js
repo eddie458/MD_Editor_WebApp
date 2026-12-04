@@ -1,9 +1,11 @@
-// The Settings dialog: default fonts and views, the code editor, autosave, and the theme for this device.
+// The Settings dialog: default fonts and views, the code editor, autosave, the theme for this
+// device, and backups (exporting the library as a .zip, importing one).
 import { api } from './api.js';
 import { emit, state } from './state.js';
-import { h, modName, openDialog } from './ui.js';
+import { formatNumber, h, modName, openDialog } from './ui.js';
+import { icon } from './icons.js';
 import { FONTS, FONT_SIZE, LINE_HEIGHTS } from './fonts.js';
-import { THEME_LABELS, setTheme, themeChoice } from './theme.js';
+import { THEME_LABELS, WIDTH_LABELS, pageWidth, setPageWidth, setTheme, themeChoice } from './theme.js';
 
 let count = 0;
 
@@ -38,6 +40,7 @@ function fontFields(prefix) {
 export function openSettings() {
   const s = state.settings;
   const theme = select('Theme (this device)', Object.entries(THEME_LABELS), themeChoice(), (v) => setTheme(v));
+  const width = select('Markdown page width (this device)', Object.entries(WIDTH_LABELS), pageWidth(), (v) => setPageWidth(v));
   const md = fontFields('markdown');
   const mdMode = select('Open Markdown documents in', [['visual', 'Edit (visual editor)'], ['source', 'Source (Markdown text)'], ['read', 'Read']], s['markdown.default_mode']);
   const txt = fontFields('text');
@@ -60,9 +63,11 @@ export function openSettings() {
     [30, 'Automatically, after 30 seconds'],
   ].concat([0, 1, 2, 3, 5, 10, 30].includes(s['autosave.delay']) ? [] : [[s['autosave.delay'], `Automatically, after ${s['autosave.delay']} seconds`]]), s['autosave.delay']);
   const version = state.session?.version || '';
+  const trashDays = state.limits?.trash_days ?? 30;
 
   const content = h('div', {},
-    h('section', { class: 'settings-section' }, h('h3', { text: 'Appearance' }), theme.field),
+    h('section', { class: 'settings-section' }, h('h3', { text: 'Appearance' }),
+      h('div', { class: 'settings-grid settings-grid-2' }, theme.field, width.field)),
     h('section', { class: 'settings-section' }, h('h3', { text: 'Markdown documents' }), md.row, mdMode.field),
     h('section', { class: 'settings-section' }, h('h3', { text: 'Text documents' }), txt.row,
       h('div', { class: 'settings-checks' }, wrap.field, numbers.field)),
@@ -71,6 +76,11 @@ export function openSettings() {
       h('div', { class: 'settings-checks' }, codeWrap.field, codeNumbers.field, whitespace.field, ligatures.field)),
     h('section', { class: 'settings-section' }, h('h3', { text: 'Saving' }), autosave.field,
       h('p', { class: 'hint', text: 'Unsaved changes are also kept in this browser until the server has them.' })),
+    h('section', { class: 'settings-section' }, h('h3', { text: 'Backup' }),
+      h('p', { class: 'hint', text: `Export every document as one .zip file, in its folders, with its pictures, tags and dates. Importing that .zip brings it all back, here or on another MD Editor.${trashDays ? ` Documents in the trash are deleted for good after ${formatNumber(trashDays)} days.` : ''}` }),
+      h('div', { class: 'settings-actions' },
+        h('button', { type: 'button', class: 'btn', onClick: () => import('./exporter.js').then((m) => m.exportLibrary()) }, icon('archive', 15), 'Export everything as .zip'),
+        h('button', { type: 'button', class: 'btn', onClick: () => import('./importer.js').then((m) => m.importZip()) }, icon('folderInput', 15), 'Import a .zip file…'))),
     h('section', { class: 'settings-section' }, h('h3', { text: 'About' }),
       h('p', { class: 'hint' },
         `MD Editor ${version}. The fonts above are defaults: a font picked from a document’s toolbar is kept with that document. `,

@@ -26,6 +26,12 @@ final class Documents
     private const SNAPSHOT_GAP_MANUAL = 60;
     private const SNAPSHOTS_KEPT = 50;
 
+    /** The settings row that remembers when old trash was last emptied (not a user setting). */
+    private const TRASH_CHECK_KEY = 'maintenance.trash_checked_at';
+    /** contents(): documents per call, and bytes per call when there is more than one. */
+    private const CONTENTS_MAX = 100;
+    private const CONTENTS_MAX_BYTES = 24 * 1024 * 1024;
+
     private Tags $tags;
 
     public function __construct(private App $app)
@@ -62,6 +68,7 @@ final class Documents
         return [
             'id' => (int)$row['id'],
             'title' => (string)$row['title'],
+            'title_auto' => (bool)$row['title_auto'],
             'type' => (string)$row['type'],
             'ext' => (string)$row['ext'],
             'folder_id' => $row['folder_id'] !== null ? (int)$row['folder_id'] : null,
@@ -88,7 +95,8 @@ final class Documents
     }
 
     /**
-     * @param array<string, mixed> $f view (all|recent|favorites|trash|folder|tag), folder, tag, type, sort, order
+     * @param array<string, mixed> $f view (all|recent|favorites|trash|folder|tag), folder, tag, type,
+     *                                 since (edited at or after, "2026-12-01T08:00:00Z"), sort, order
      * @return list<array<string, mixed>>
      */
     public function list(array $f): array
@@ -115,6 +123,11 @@ final class Documents
         if (in_array($type, self::TYPES, true)) {
             $where[] = 'd.type = ?';
             $params[] = $type;
+        }
+        $since = self::cleanSince($f['since'] ?? null);
+        if ($since !== null) {
+            $where[] = 'd.updated_at >= ?';
+            $params[] = $since;
         }
 
         $sort = (string)($f['sort'] ?? 'updated');
@@ -163,7 +176,10 @@ final class Documents
     // ------------------------------------------------------------------ Writing
 
     /**
-     * @param array<string, mixed> $in type, title, content, folder_id, tags, eol, ext, font, allow_duplicate
+     * @param array<string, mixed> $in type, title, content, folder_id, tags, eol, ext, font, allow_duplicate;
+     *                                 and for imports: favorite, locked, created_at, updated_at (the file's
+     *                                 own dates), imported (not counted as opened) and media (uploaded
+     *                                 image names that belong to the new document)
      * @return array<string, mixed>
      */
     public function create(array $in): array
@@ -214,19 +230,34 @@ final class Documents
         $relative = $uid . '.' . self::diskExt($type, $ext);
         $path = $this->app->path('files/' . $relative);
 
+        $now = Db::now();
+        $updated = self::cleanTime($in['updated_at'] ?? null) ?? $now;
+        $created = self::cleanTime($in['created_at'] ?? null) ?? $updated;
+        if (strcmp($created, $updated) > 0) {
+            $created = $updated;
+        }
+        $opened = empty($in['imported']) ? $now : null;
+        $media = array_values(array_filter(
+            is_array($in['media'] ?? null) ? $in['media'] : [],
+            static fn (mixed $name): bool => is_string($name) && preg_match(Media::NAME_PATTERN, $name) === 1,
+        ));
+
         Files::atomicWrite($path, $bytes);
         try {
-            return Db::transaction($db, function () use ($db, $in, $type, $ext, $language, $content, $eol, $bytes, $hash, $title, $titleAuto, $font, $tags, $uid, $relative): array {
+            return Db::transaction($db, function () use ($db, $in, $type, $ext, $language, $content, $eol, $bytes, $hash, $title, $titleAuto, $font, $tags, $uid, $relative, $created, $updated, $opened, $media): array {
                 $folder = (new Folders($this->app))->validId($in['folder_id'] ?? null);
-                $now = Db::now();
                 Db::run($db, 'INSERT INTO documents (uid, title, title_auto, type, ext, language, folder_id, file_path, size, content_hash,
-                        summary, word_count, eol, font_family, font_size, line_height, created_at, updated_at, content_updated_at, opened_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+                        summary, word_count, eol, font_family, font_size, line_height, favorite, locked, created_at, updated_at, content_updated_at, opened_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
                     $uid, $title, $titleAuto, $type, $ext, $language, $folder, $relative, strlen($bytes), $hash,
                     TextInfo::summary($type, $content), TextInfo::wordCount($content), $eol,
-                    $font['family'], $font['size'], $font['line_height'], $now, $now, $now, $now,
+                    $font['family'], $font['size'], $font['line_height'], !empty($in['favorite']) ? 1 : 0, !empty($in['locked']) ? 1 : 0,
+                    $created, $updated, $updated, $opened,
                 ]);
                 $id = (int)$db->lastInsertId();
+                foreach (array_slice($media, 0, 1000) as $name) {
+                    Db::run($db, 'UPDATE media SET document_id = ? WHERE file_name = ? AND document_id IS NULL', [$id, $name]);
+                }
                 $this->tags->setForDocument($id, $tags);
                 SearchIndex::put($db, $id, $title, $content, $tags);
                 return $this->meta($this->row($id), $tags);
@@ -354,6 +385,75 @@ final class Documents
         });
     }
 
+    /**
+     * Turn a plain text document into a Markdown document, or a Markdown document into plain
+     * text. The text stays exactly as it is: the stored file gets the other extension (.md or
+     * .txt), and the title, summary and search entry follow the new type.
+     *
+     * @return array<string, mixed>
+     */
+    public function convert(int $id, mixed $to): array
+    {
+        if ($to !== 'markdown' && $to !== 'text') {
+            throw new HttpError(422, 'bad_type', 'A document can be turned into Markdown or plain text.');
+        }
+        $db = $this->db();
+        $row = $this->row($id);
+        $this->checkConvertible($row, $to);
+        if ($row['type'] === $to) {
+            return $this->meta($row);
+        }
+        $bytes = $this->readFile($row);
+        $ext = $to === 'markdown' ? self::MARKDOWN_EXTS[0] : self::TEXT_EXTS[0];
+        $relative = $row['uid'] . '.' . $ext;
+        $path = $this->app->path('files/' . $relative);
+        $oldPath = $this->app->path('files/' . $row['file_path']);
+        Files::atomicWrite($path, $bytes);
+        try {
+            $meta = Db::transaction($db, function () use ($db, $id, $to, $ext, $relative, $bytes, $row): array {
+                $now = $this->row($id);
+                $this->checkConvertible($now, $to);
+                if ($now['file_path'] !== $row['file_path'] || $now['content_hash'] !== $row['content_hash']) {
+                    throw new HttpError(409, 'conflict', 'This document was changed somewhere else. Try again.');
+                }
+                $content = self::forBrowser($bytes);
+                $title = (string)$now['title'];
+                if ((int)$now['title_auto'] === 1) {
+                    $title = TextInfo::deriveTitle($to, $content) ?? $title;
+                }
+                Db::run($db, 'UPDATE documents SET type = ?, ext = ?, file_path = ?, title = ?, summary = ?, updated_at = ? WHERE id = ?', [
+                    $to, $ext, $relative, $title, TextInfo::summary($to, $content), Db::now(), $id,
+                ]);
+                $tags = $this->tags->forDocument($id);
+                SearchIndex::put($db, $id, $title, $content, $tags);
+                return $this->meta($this->row($id), $tags);
+            });
+        } catch (\Throwable $e) {
+            if ($relative !== $row['file_path']) {
+                @unlink($path);
+            }
+            throw $e;
+        }
+        if ($relative !== $row['file_path']) {
+            @unlink($oldPath);
+        }
+        return $meta;
+    }
+
+    /** @param array<string, mixed> $row */
+    private function checkConvertible(array $row, string $to): void
+    {
+        if ($row['trashed_at'] !== null) {
+            throw new HttpError(409, 'trashed', 'This document is in the trash. Restore it first.');
+        }
+        if ((int)($row['locked'] ?? 0) === 1) {
+            throw new HttpError(409, 'locked', 'This document is locked. Unlock it first.');
+        }
+        if ($row['type'] === 'code') {
+            throw new HttpError(422, 'bad_type', 'Only Markdown and plain text documents can be turned into each other.');
+        }
+    }
+
     /** @return array<string, mixed> */
     public function duplicate(int $id): array
     {
@@ -419,6 +519,207 @@ final class Documents
         return count($ids);
     }
 
+    /** How many days a document stays in the trash: "trash_days" in config.php, 30 by default, 0 for ever. */
+    public function trashDays(): int
+    {
+        $days = $this->app->config['trash_days'] ?? 30;
+        return is_numeric($days) ? max(0, min(3650, (int)$days)) : 30;
+    }
+
+    /** Delete for good what has been in the trash for more than $days days. Returns how many. */
+    public function purgeExpired(int $days): int
+    {
+        if ($days <= 0) {
+            return 0;
+        }
+        $cutoff = gmdate('Y-m-d\TH:i:s\Z', time() - $days * 86400);
+        $rows = Db::all($this->db(), 'SELECT id FROM documents WHERE trashed_at IS NOT NULL AND trashed_at < ?', [$cutoff]);
+        $count = 0;
+        foreach ($rows as $row) {
+            try {
+                $this->purge((int)$row['id']);
+                $count++;
+            } catch (HttpError) {
+                // Restored or deleted by another request in the meantime.
+            }
+        }
+        return $count;
+    }
+
+    /**
+     * Empty the old part of the trash at most once a day, when the library is opened, so it
+     * happens even without a cron job. It never makes the request fail.
+     */
+    public function purgeExpiredDaily(): void
+    {
+        $days = $this->trashDays();
+        if ($days === 0) {
+            return;
+        }
+        try {
+            $db = $this->db();
+            $last = Db::value($db, 'SELECT value FROM settings WHERE key = ?', [self::TRASH_CHECK_KEY]);
+            if ($last !== null && time() - (int)$last < 86400) {
+                return;
+            }
+            Db::run($db, 'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [self::TRASH_CHECK_KEY, (string)time()]);
+            $this->purgeExpired($days);
+        } catch (\Throwable $e) {
+            error_log('[MD Editor] Emptying old trash failed: ' . $e->getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------ Version history
+
+    /**
+     * The snapshots of a document, newest first. "saved_at" is when that text was saved; older
+     * snapshots (from before Phase 3) only know when they were replaced.
+     *
+     * @return array{document: array<string, mixed>, versions: list<array<string, mixed>>}
+     */
+    public function versions(int $id): array
+    {
+        $row = $this->row($id);
+        $rows = Db::all($this->db(), 'SELECT * FROM versions WHERE document_id = ? ORDER BY id DESC', [$id]);
+        return ['document' => $this->meta($row), 'versions' => array_map([self::class, 'versionMeta'], $rows)];
+    }
+
+    /** @return array{version: array<string, mixed>, content: string} */
+    public function version(int $id, int $versionId): array
+    {
+        $this->row($id);
+        $version = $this->versionRow($id, $versionId);
+        return ['version' => self::versionMeta($version), 'content' => self::forBrowser($this->readVersionFile($version))];
+    }
+
+    /**
+     * Make an earlier version the document's text again. The text it replaces is kept as a
+     * version first, so a restore can be undone the same way. $baseHash is the text the browser
+     * shows: if the document changed since, nothing happens (a conflict).
+     *
+     * @return array{document: array<string, mixed>, content: string, unchanged: bool}
+     */
+    public function restoreVersion(int $id, int $versionId, ?string $baseHash): array
+    {
+        $db = $this->db();
+        return Db::transaction($db, function () use ($db, $id, $versionId, $baseHash): array {
+            $row = $this->row($id);
+            if ($row['trashed_at'] !== null) {
+                throw new HttpError(409, 'trashed', 'This document is in the trash. Restore it first.');
+            }
+            if ((int)($row['locked'] ?? 0) === 1) {
+                throw new HttpError(409, 'locked', 'This document is locked. Unlock it first.');
+            }
+            if ($baseHash !== null && !hash_equals((string)$row['content_hash'], $baseHash)) {
+                throw new HttpError(409, 'conflict', 'This document was changed somewhere else after you opened it.', [
+                    'document' => $this->meta($row),
+                ]);
+            }
+            $version = $this->versionRow($id, $versionId);
+            $old = $this->readVersionFile($version);
+            // Stored as this app always stores text: UTF-8, with the line endings it had then.
+            $eol = str_contains($old, "\r\n") ? 'crlf' : 'lf';
+            $content = self::forBrowser($old);
+            $bytes = self::forDisk($content, $eol);
+            $this->checkSize($bytes);
+            $hash = hash('sha256', $bytes);
+            if ($hash === $row['content_hash']) {
+                return ['document' => $this->meta($row), 'content' => $content, 'unchanged' => true];
+            }
+
+            $this->snapshot($row, true, 'restore');
+            Files::atomicWrite($this->app->path('files/' . $row['file_path']), $bytes);
+            $title = (string)$row['title'];
+            if ((int)$row['title_auto'] === 1) {
+                $title = TextInfo::deriveTitle((string)$row['type'], $content) ?? $title;
+            }
+            $now = Db::now();
+            Db::run($db, 'UPDATE documents SET title = ?, size = ?, content_hash = ?, summary = ?, word_count = ?, eol = ?,
+                    updated_at = ?, content_updated_at = ? WHERE id = ?', [
+                $title, strlen($bytes), $hash, TextInfo::summary((string)$row['type'], $content),
+                TextInfo::wordCount($content), $eol, $now, $now, $id,
+            ]);
+            $tags = $this->tags->forDocument($id);
+            SearchIndex::put($db, $id, $title, $content, $tags);
+            return ['document' => $this->meta($this->row($id), $tags), 'content' => $content, 'unchanged' => false];
+        });
+    }
+
+    /** @return array<string, mixed> */
+    private function versionRow(int $id, int $versionId): array
+    {
+        $version = Db::one($this->db(), 'SELECT * FROM versions WHERE id = ? AND document_id = ?', [$versionId, $id]);
+        if ($version === null) {
+            throw new HttpError(404, 'version_missing', 'That version does not exist any more.');
+        }
+        return $version;
+    }
+
+    /** @param array<string, mixed> $version */
+    private function readVersionFile(array $version): string
+    {
+        $bytes = @file_get_contents($this->app->path('versions/' . $version['file_path']));
+        if ($bytes === false) {
+            throw new HttpError(404, 'version_missing', 'The file for this version is missing from the data folder.');
+        }
+        return $bytes;
+    }
+
+    /**
+     * @param array<string, mixed> $version
+     * @return array<string, mixed>
+     */
+    private static function versionMeta(array $version): array
+    {
+        return [
+            'id' => (int)$version['id'],
+            'size' => (int)$version['size'],
+            'hash' => (string)$version['content_hash'],
+            'reason' => (string)$version['reason'],
+            'saved_at' => $version['content_at'] ?? $version['created_at'],
+            'replaced_at' => $version['created_at'],
+        ];
+    }
+
+    // ------------------------------------------------------------------ Export
+
+    /**
+     * Every document outside the trash, oldest first, for "Export the library".
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function exportList(): array
+    {
+        $rows = Db::all($this->db(), 'SELECT * FROM documents WHERE trashed_at IS NULL ORDER BY id');
+        $tags = $this->tags->forDocuments(array_map(static fn (array $r): int => (int)$r['id'], $rows));
+        return array_map(fn (array $r): array => $this->meta($r, $tags[(int)$r['id']] ?? []), $rows);
+    }
+
+    /**
+     * The text of several documents at once, for exports. Unlike open(), reading them this way
+     * does not count as opening them. At most 100 documents, and 24 MB unless it is just one.
+     *
+     * @param list<int> $ids
+     * @return list<array{id: int, content: string}>
+     */
+    public function contents(array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), static fn (int $i): bool => $i > 0)));
+        if (count($ids) > self::CONTENTS_MAX) {
+            throw new HttpError(422, 'too_many', 'Ask for at most ' . self::CONTENTS_MAX . ' documents at once.');
+        }
+        if (!$ids) {
+            return [];
+        }
+        $marks = implode(',', array_fill(0, count($ids), '?'));
+        $rows = Db::all($this->db(), "SELECT * FROM documents WHERE id IN ($marks) AND trashed_at IS NULL ORDER BY id", $ids);
+        $total = array_sum(array_map(static fn (array $r): int => (int)$r['size'], $rows));
+        if (count($rows) > 1 && $total > self::CONTENTS_MAX_BYTES) {
+            throw new HttpError(413, 'too_large', 'Ask for fewer documents at once.');
+        }
+        return array_map(fn (array $r): array => ['id' => (int)$r['id'], 'content' => self::forBrowser($this->readFile($r))], $rows);
+    }
+
     /** @return array<string, int> */
     public function counts(): array
     {
@@ -440,16 +741,25 @@ final class Documents
 
     /**
      * Copy the current file to versions/ before it is overwritten, when a snapshot is due.
+     * With $forceReason ("restore") the snapshot is taken now, unless the newest one already
+     * holds the same text.
      *
      * @param array<string, mixed> $row
      */
-    private function snapshot(array $row, bool $manual): void
+    private function snapshot(array $row, bool $manual, ?string $forceReason = null): void
     {
         $db = $this->db();
-        $last = Db::value($db, 'SELECT created_at FROM versions WHERE document_id = ? ORDER BY id DESC LIMIT 1', [$row['id']]);
-        $gap = $manual ? self::SNAPSHOT_GAP_MANUAL : self::SNAPSHOT_GAP;
-        if ($last !== null && time() - (int)strtotime((string)$last) < $gap) {
-            return;
+        $lastRow = Db::one($db, 'SELECT created_at, content_hash FROM versions WHERE document_id = ? ORDER BY id DESC LIMIT 1', [$row['id']]);
+        $last = $lastRow['created_at'] ?? null;
+        if ($forceReason !== null) {
+            if ($lastRow !== null && $lastRow['content_hash'] === $row['content_hash']) {
+                return;
+            }
+        } else {
+            $gap = $manual ? self::SNAPSHOT_GAP_MANUAL : self::SNAPSHOT_GAP;
+            if ($last !== null && time() - (int)strtotime((string)$last) < $gap) {
+                return;
+            }
         }
         $source = $this->app->path('files/' . $row['file_path']);
         if (!is_file($source)) {
@@ -462,8 +772,9 @@ final class Documents
         if (!@copy($source, $target)) {
             return; // A missing snapshot must never block a save.
         }
-        Db::run($db, 'INSERT INTO versions (document_id, file_path, size, content_hash, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)', [
-            $row['id'], $relative, (int)$row['size'], $row['content_hash'], $last === null ? 'original' : ($manual ? 'manual' : 'save'), Db::now(),
+        $reason = $forceReason ?? ($last === null ? 'original' : ($manual ? 'manual' : 'save'));
+        Db::run($db, 'INSERT INTO versions (document_id, file_path, size, content_hash, reason, created_at, content_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+            $row['id'], $relative, (int)$row['size'], $row['content_hash'], $reason, Db::now(), $row['content_updated_at'] ?? null,
         ]);
         $old = Db::all($db, 'SELECT id, file_path FROM versions WHERE document_id = ? ORDER BY id DESC LIMIT -1 OFFSET ' . self::SNAPSHOTS_KEPT, [$row['id']]);
         foreach ($old as $version) {
@@ -503,6 +814,30 @@ final class Documents
             throw new HttpError(422, 'bad_content', 'The document text is not valid UTF-8.');
         }
         return $content;
+    }
+
+    /**
+     * A "since" filter: a UTC time as the database stores them ("2026-12-01T08:00:00Z"),
+     * or null for none. Anything else is ignored.
+     */
+    public static function cleanSince(mixed $since): ?string
+    {
+        if (!is_string($since) || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/', $since)) {
+            return null;
+        }
+        $time = \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s\Z', $since, new \DateTimeZone('UTC'));
+        return $time !== false && $time->format('Y-m-d\TH:i:s\Z') === $since ? $since : null;
+    }
+
+    /** A file's own date for an import: a UTC time like cleanSince(), never later than now. */
+    private static function cleanTime(mixed $time): ?string
+    {
+        $time = self::cleanSince($time);
+        if ($time === null) {
+            return null;
+        }
+        $now = Db::now();
+        return strcmp($time, $now) > 0 ? $now : $time;
     }
 
     public static function checkEol(mixed $eol): string

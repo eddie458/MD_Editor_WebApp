@@ -47,7 +47,11 @@ export function stripExt(name) {
   return String(name || '').replace(/\.[^./\\]+$/, '');
 }
 
-function safeName(name) {
+/** The file an MD Editor export keeps tags, favorites and dates in (see exporter.js, importer.js). */
+export const LIBRARY_MANIFEST = 'md-editor.json';
+
+/** A name that is safe as a file or folder name on Windows, macOS and Linux (may be empty). */
+export function safeName(name) {
   return String(name || '')
     .replace(/[\\/:*?"<>|\u0000-\u001F\u007F]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -103,6 +107,36 @@ export function decodeBytes(bytes) {
   } catch {
     return { text: new TextDecoder('windows-1252').decode(bytes), encoding: 'windows-1252' };
   }
+}
+
+/** ISO-8859-1 maps each byte to the same code point (browsers decode "iso-8859-1" as Windows-1252). */
+function latin1(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return out;
+}
+
+/** Decode bytes as one of ENCODINGS, for reopening a file that was read in the wrong one. */
+export function decodeAs(bytes, encoding) {
+  switch (encoding) {
+    case 'utf-8':
+    case 'utf-8-bom':
+      return new TextDecoder('utf-8').decode(bytes); // Leaves out a byte order mark.
+    case 'utf-16le':
+    case 'utf-16be':
+      return new TextDecoder(encoding).decode(bytes);
+    case 'iso-8859-1':
+      return latin1(bytes);
+    default:
+      return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
+
+/** A file from the computer read again in another encoding (see readLocalFile). */
+export function rereadLocalFile(file, encoding) {
+  const text = decodeAs(file.bytes, encoding);
+  const { eol, mixed } = detectEol(text);
+  return { ...file, content: toLf(text), eol, mixedEol: mixed, encoding };
 }
 
 /** The line ending a text mostly uses: lf, crlf, cr, or mixed when no kind is clearly ahead. */
@@ -167,6 +201,8 @@ export async function readLocalFile(file, maxBytes) {
     mixedEol: mixed,
     encoding,
     size: file.size,
+    // Kept to read the file again in another encoding.
+    bytes,
   };
 }
 

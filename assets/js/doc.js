@@ -1,13 +1,13 @@
 // An open document: its toolbar, editor, outline, status bar, autosave, conflict handling and drafts.
 import { api } from './api.js';
-import { emit, folderById, on, refreshLibrary, signedIn, state, store } from './state.js';
+import { emit, folderById, folderPath, on, refreshLibrary, signedIn, state, store } from './state.js';
 import {
   copyText, debounce, errorToast, formatDateTime, formatNumber, formatRelative, h, isMac, modName,
   openDialog, openMenu, openPopover, toast, confirmDialog,
 } from './ui.js';
 import { icon } from './icons.js';
 import { applyFont, effectiveFont, openFontPicker } from './fonts.js';
-import { encodingLabel, eolLabel } from './files.js';
+import { ENCODINGS, downloadNameFor, encodingLabel, eolLabel, rereadLocalFile, stripExt } from './files.js';
 import { MarkdownEditor } from './editor-md.js';
 import { TextEditor } from './editor-text.js';
 import { handleAnchorClicks } from './viewer.js';
@@ -18,11 +18,17 @@ import * as actions from './actions.js';
 import { OutlinePanel } from './outline.js';
 import { openEmojiPicker } from './emoji.js';
 import { textToolsMenu } from './texttools.js';
-import { exportDialog as openExportDialog, exportPdf } from './export.js';
-import { LANGUAGES, badgeFor, languageForFile, languageOf } from './languages.js';
-import { classHighlighter } from './cm.js';
+import { copyFormatted, exportDialog as openExportDialog, exportPdf } from './export.js';
+import { isFullscreen, toggleFullscreen } from './fullscreen.js';
+import { pageWidthControl } from './theme.js';
+import {
+  LANGUAGES, badgeFor, guessLanguage, languageForFile, languageFromFirstLine, languageOf, markdownCodeBlock,
+} from './languages.js';
+import { classHighlighter, createCodeEditor } from './cm.js';
 import { docHash } from './routes.js';
 
+/** Reading speed for the reading time in the status bar (words a minute). */
+const READING_WPM = 230;
 /** Markdown longer than this (in characters) opens in Source view: the visual editor gets slow. */
 const LARGE = 400_000;
 const MODES = ['read', 'visual', 'source'];
@@ -105,6 +111,7 @@ export class DocumentPane {
     this.kind = kind;
     this.doc = doc;
     this.local = local;
+    local?.pictures?.retain(); // Pictures from the folder or .zip the file was opened from.
     this.key = kind === 'library' ? `doc:${doc.id}` : `local:${++localCount}`;
     this.savedContent = content;
     this.baseHash = doc.hash || null;
@@ -141,6 +148,7 @@ export class DocumentPane {
       on('doc-updated', (meta) => {
         if (this.kind === 'library' && meta.id === this.doc.id) this.applyMeta(meta);
       }),
+      on('fullscreen', () => this.renderToolbar()),
       // A renamed folder: show its new name (only redraw when it changed, to keep focus).
       on('library', () => {
         if (this.kind !== 'library' || !this.doc.folder_id || !this.toolbar) return;
@@ -215,12 +223,37 @@ export class DocumentPane {
   async mount() {
     this.applyFont();
     this.applyCodeSettings();
+    this.detectLanguage();
     this.renderStatus();
     await this.createEditor(this.savedContent, this.initialMode());
     this.updateStats();
     if (this.trashed) this.showTrashNotice();
     if (this.editable) this.checkDraft();
     if (this.outlineOpen) this.toggleOutline(true, { remember: false });
+    this.guessLanguageFromContent();
+  }
+
+  /** Whether the code file's language comes from nothing yet: no choice and a name that says nothing. */
+  languageUnknown() {
+    return this.type === 'code' && !this.doc.language && !languageForFile(this.doc.title);
+  }
+
+  /** A code file whose name says nothing about its language: take it from the first line ("#!/usr/bin/env python3"). */
+  detectLanguage() {
+    if (this.languageUnknown() && !this.doc.detectedLanguage) {
+      this.doc.detectedLanguage = languageFromFirstLine(this.savedContent);
+    }
+  }
+
+  /** …or, when the first line says nothing either, from what the code looks like. */
+  async guessLanguageFromContent() {
+    if (!this.languageUnknown() || this.doc.detectedLanguage) return;
+    const guess = await guessLanguage(this.editor?.getContent() ?? this.savedContent);
+    if (!guess || !this.languageUnknown() || this.doc.detectedLanguage || !this.editor) return;
+    this.doc.detectedLanguage = guess;
+    this.applyLanguage();
+    this.renderStatus();
+    this.renderToolbar();
   }
 
   async createEditor(content, mode) {
@@ -236,6 +269,7 @@ export class DocumentPane {
         mode,
         editable: this.editable,
         documentId: this.id,
+        pictures: this.local?.pictures && this.local.path ? (src) => this.local.pictures.url(this.local.path, src) : null,
         onMode: (m) => this.modeChanged(m),
         ...callbacks,
       });
@@ -267,6 +301,7 @@ export class DocumentPane {
 
   /** Rebuild the editor (after locking or unlocking), keeping the text. */
   async remountEditor() {
+    this.closePretty();
     const content = this.editor ? this.editor.getContent() : this.savedContent;
     const mode = this.editor?.mode;
     this.editor?.destroy();
@@ -454,17 +489,27 @@ export class DocumentPane {
       list.push({ icon: 'smile', label: 'Emoji (or type :smile:)', menuLabel: 'Emoji…', run: (anchor) => openEmojiPicker(anchor, (char) => this.editor.insertText(char)) });
     }
     if (!isMd || mode === 'source' || mode === 'visual') {
-      list.push({ icon: 'replace', label: `Find and replace (${modName}+F)`, run: () => this.editor.openSearch(), keep: true });
+      list.push({ icon: 'replace', label: `Find and replace (${modName}+F)`, run: () => this.openSearch(), keep: true });
     }
     if (!isMd || mode === 'source') {
       list.push({ icon: 'wand', label: 'Text tools', menuLabel: 'Text tools…', run: (anchor) => this.openTextTools(anchor) });
     }
     if (!isMd) {
       list.push(
-        { icon: 'gotoLine', label: `Go to line (${isMac ? '⌘⌥G' : 'Ctrl+G'})`, menuLabel: 'Go to line…', run: () => this.editor.gotoLine() },
+        { icon: 'gotoLine', label: `Go to line (${isMac ? '⌘⌥G' : 'Ctrl+G'})`, menuLabel: 'Go to line…', run: () => this.gotoLine() },
         { icon: 'wrap', label: 'Wrap long lines', run: () => this.toggleWrap(), pressed: this.wrap },
         { icon: 'lineNumbers', label: 'Line numbers', run: () => this.toggleLineNumbers(), pressed: this.lineNumbers },
       );
+    }
+    if (this.prettyKind()) {
+      const kind = this.prettyKind();
+      list.push({
+        icon: 'braces',
+        label: this.pretty ? 'Back to the file as it is' : `Pretty view: see the ${kind} formatted (the file stays as it is)`,
+        menuLabel: 'Pretty view',
+        run: () => this.togglePretty(),
+        pressed: !!this.pretty,
+      });
     }
     if (this.type === 'code') {
       const ws = this.codeSettings().whitespace;
@@ -476,6 +521,15 @@ export class DocumentPane {
     if (isMd) {
       list.push({ icon: 'outline', label: 'Outline', run: () => this.toggleOutline(), pressed: !!this.outlineOpen, keep: true });
     }
+    const full = isFullscreen();
+    list.push({
+      icon: full ? 'minimize' : 'maximize',
+      label: full ? 'Leave full screen (Esc)' : 'Full screen: only this document',
+      menuLabel: full ? 'Leave full screen' : 'Full screen',
+      run: () => toggleFullscreen(),
+      pressed: full,
+      keep: full,
+    });
     list.push({ icon: 'font', label: 'Font', menuLabel: 'Font…', run: (anchor) => this.openFont(anchor) });
     if (this.manageable) {
       list.push({
@@ -511,6 +565,19 @@ export class DocumentPane {
       }
       items.push('sep');
     }
+    if (this.type === 'markdown' && this.editor) {
+      items.push(
+        { label: 'Copy as formatted text', icon: 'copy', hint: 'email, Word, Docs', onClick: () => this.copyFormatted() },
+        'sep',
+      );
+    }
+    if (this.type === 'code' && this.editor) {
+      items.push(
+        { label: this.pretty ? `Copy the formatted ${this.pretty.kind}` : 'Copy all the code', icon: 'copy', onClick: () => this.copyAll() },
+        { label: 'Copy as a Markdown code block', icon: 'copy', hint: 'selection or all', onClick: () => this.copyCodeBlock() },
+        'sep',
+      );
+    }
     if (this.kind === 'library') {
       if (this.trashed) {
         items.push(
@@ -524,11 +591,12 @@ export class DocumentPane {
           { label: 'Tags…', icon: 'tag', onClick: () => actions.editTags(this.doc) },
           { label: 'Make a copy', icon: 'copy', onClick: () => this.duplicate() },
         );
+        if (this.editable && this.type !== 'code') items.push(this.convertItem());
       }
       if (this.manageable) {
         items.push({ label: this.locked ? 'Unlock' : 'Lock against changes', icon: this.locked ? 'unlock' : 'lock', onClick: () => this.toggleLock() });
       }
-      if (this.type !== 'markdown' && !this.trashed) {
+      if (this.type !== 'markdown' && !this.trashed && !this.pretty) {
         const lines = this.editor?.selectedLines?.();
         if (lines) {
           items.push({
@@ -538,12 +606,18 @@ export class DocumentPane {
           });
         }
       }
+      items.push('sep',
+        { label: 'Version history…', icon: 'history', onClick: () => this.openHistory() },
+        { label: 'Compare with…', icon: 'compare', onClick: () => this.compareWith() });
       const downloadLabel = this.type === 'code' ? `Download ${this.title}` : `Download (.${this.doc.ext})`;
       items.push('sep',
         { label: downloadLabel, icon: 'download', onClick: () => actions.downloadDocument(this.doc, this.editor.getContent(), this.eol) },
         { label: 'Download as…', icon: 'download', hint: 'encoding, line endings', onClick: () => this.exportCopy() });
     } else {
       if (signedIn()) items.push({ label: 'Save to library', icon: 'save', onClick: () => this.saveToLibrary() }, 'sep');
+      if (this.type !== 'code') items.push(this.convertItem());
+      if (this.local.bytes) items.push({ label: 'Reopen with another encoding…', icon: 'text', hint: encodingLabel(this.local.encoding), onClick: () => this.chooseEncoding(anchor) });
+      items.push({ label: 'Compare with…', icon: 'compare', onClick: () => this.compareWith() });
       items.push({ label: 'Download as…', icon: 'download', hint: 'encoding, line endings', onClick: () => this.exportCopy() });
     }
     items.push(
@@ -557,11 +631,118 @@ export class DocumentPane {
     openMenu(anchor, items, { align: 'end' });
   }
 
+  /** The More menu item that turns plain text into Markdown, or Markdown into plain text. */
+  convertItem() {
+    const toMarkdown = this.type === 'text';
+    const local = this.kind === 'local';
+    return {
+      label: toMarkdown
+        ? (local ? 'Show as a Markdown document' : 'Turn into a Markdown document…')
+        : (local ? 'Show as plain text' : 'Turn into a plain text document…'),
+      icon: toMarkdown ? 'markdown' : 'text',
+      onClick: () => this.convertTo(toMarkdown ? 'markdown' : 'text'),
+    };
+  }
+
+  /**
+   * Make a plain text document a Markdown document, or the other way round: the text stays
+   * exactly as it is. A file from the computer is only shown the other way.
+   */
+  async convertTo(type) {
+    if (type === this.type || this.type === 'code') return;
+    if (this.kind === 'local') {
+      const name = this.local.name;
+      emit('replace-local', {
+        key: this.key,
+        file: { ...this.local, type, ext: type === 'markdown' ? 'md' : 'txt', title: stripExt(name) || name, language: null },
+      });
+      return;
+    }
+    if (!this.editable) return;
+    const toMarkdown = type === 'markdown';
+    const ok = await confirmDialog({
+      title: toMarkdown ? 'Turn into a Markdown document?' : 'Turn into a plain text document?',
+      message: toMarkdown
+        ? `“${this.title}” will be saved as a Markdown file (.md) and shown with its headings, lists and links. The text itself stays exactly as it is.`
+        : `“${this.title}” will be saved as a plain text file (.txt) and shown as it is written, Markdown marks and all. The text itself stays exactly as it is.`,
+      confirmLabel: toMarkdown ? 'Turn into Markdown' : 'Turn into plain text',
+    });
+    if (!ok) return;
+    if (this.changed && !(await this.save({ manual: true }))) {
+      toast('Save your changes first; then the document can be turned into another kind.', { type: 'warning' });
+      return;
+    }
+    try {
+      const res = await api.post('document.convert', { id: this.id, type });
+      // Reopen the tab as the new kind of document (this pane is replaced).
+      emit('reload-doc', this.key);
+      emit('doc-updated', res.document);
+      toast(toMarkdown ? 'It’s a Markdown document now.' : 'It’s a plain text document now.', { timeout: 2500 });
+    } catch (err) {
+      errorToast(err, 'The document could not be turned into another kind.');
+    }
+  }
+
+  /** Earlier versions of this library document: compare and restore. */
+  async openHistory() {
+    if (this.kind !== 'library' || !this.editor) return;
+    const { openHistory } = await import('./history.js');
+    await openHistory(this);
+  }
+
+  /** Show the differences between this document and another one (open, in the library, or a file). */
+  async compareWith() {
+    if (!this.editor) return;
+    const [{ chooseCompareTarget, openCompare }, { allPanes }] = await Promise.all([import('./compare.js'), import('./tabs.js')]);
+    const openPanes = allPanes()
+      .filter((p) => p !== this && p.editor)
+      .map((p) => ({ title: p.title, kind: p.kind, changed: p.changed, getText: () => p.editor.getContent() }));
+    let libraryDocs = null;
+    if (signedIn()) {
+      try {
+        libraryDocs = (await api.get('documents', { view: 'all', sort: 'updated' })).documents;
+      } catch (err) {
+        if (err.status === 401) return;
+        libraryDocs = [];
+      }
+    }
+    const other = await chooseCompareTarget({
+      title: `Compare “${this.title}” with…`,
+      openPanes,
+      libraryDocs,
+      excludeId: this.kind === 'library' ? this.id : null,
+    });
+    if (!other) return;
+    await openCompare({
+      title: `Compare “${this.title}”`,
+      left: { label: this.title + (this.changed ? ' (not saved yet)' : ''), text: this.editor.getContent() },
+      right: other,
+    });
+  }
+
+  /** Read a file from the computer again in another encoding (when its letters look wrong). */
+  chooseEncoding(anchor) {
+    if (!this.local?.bytes) return;
+    openMenu(anchor, [
+      { heading: 'Reopen with encoding' },
+      ...ENCODINGS.map((e) => ({
+        label: e.label,
+        checked: this.local.encoding === e.id,
+        onClick: () => {
+          if (this.local.encoding !== e.id) emit('replace-local', { key: this.key, file: rereadLocalFile(this.local, e.id) });
+        },
+      })),
+      'sep',
+      { note: 'When letters look wrong (Ã© for é), the file was probably saved in another encoding.' },
+    ], { align: 'end' });
+  }
+
   openFont(anchor) {
     openFontPicker(anchor, {
       type: this.type,
       own: this.doc.font,
       note: this.kind === 'library' ? 'Saved with this document.' : 'Only for this view.',
+      extra: this.type === 'markdown' ? pageWidthControl() : null,
       onChange: (own) => {
         this.doc.font = own;
         this.applyFont();
@@ -582,6 +763,7 @@ export class DocumentPane {
   toggleWrap() {
     this.wrap = !this.wrap;
     this.editor.setWrap(this.wrap);
+    this.pretty?.source.setWrap(this.wrap);
     store.set(`textview.${this.key}`, { wrap: this.wrap, lineNumbers: this.lineNumbers });
     this.renderToolbar();
   }
@@ -589,6 +771,7 @@ export class DocumentPane {
   toggleLineNumbers() {
     this.lineNumbers = !this.lineNumbers;
     this.editor.setLineNumbers(this.lineNumbers);
+    this.pretty?.source.setLineNumbers(this.lineNumbers);
     store.set(`textview.${this.key}`, { wrap: this.wrap, lineNumbers: this.lineNumbers });
     this.renderToolbar();
   }
@@ -639,9 +822,162 @@ export class DocumentPane {
     return openExportDialog(this.exportInfo());
   }
 
+  /** The CodeMirror editor on screen: the pretty view when it is open, else the document's. */
+  get activeSource() {
+    return this.pretty?.source ?? this.editor?.source ?? null;
+  }
+
   /** The CodeMirror view the text tools work on (text and code, or Markdown's Source view). */
   cmView() {
-    return this.editor?.source?.view ?? null;
+    return this.activeSource?.view ?? null;
+  }
+
+  openSearch() {
+    if (this.pretty) this.pretty.source.openSearch();
+    else this.editor?.openSearch();
+  }
+
+  gotoLine() {
+    if (this.pretty) this.pretty.source.gotoLine();
+    else this.editor?.gotoLine();
+  }
+
+  // ------------------------------------------------------------------ Pretty view (JSON, XML)
+
+  /** 'JSON' or 'XML' when this code file can be shown formatted, else null. */
+  prettyKind() {
+    if (this.type !== 'code') return null;
+    const language = languageOf(this.doc);
+    if (language === 'JSON' || language === 'JSON-LD') return 'JSON';
+    if (language === 'XML') return 'XML';
+    return null;
+  }
+
+  /**
+   * Show the JSON or XML formatted, read only, beside the hidden editor. The text in the editor
+   * and the stored file stay exactly as they are (the Text tools' Pretty JSON changes the text).
+   */
+  async togglePretty(on = !this.pretty) {
+    if (!on) {
+      this.closePretty();
+      this.editor?.focus();
+      return;
+    }
+    const kind = this.prettyKind();
+    if (!kind || !this.editor || this.pretty) return;
+    const { formatJson, formatXml } = await import('./format.js');
+    const { tabSize } = this.codeSettings();
+    let text;
+    try {
+      const content = this.editor.getContent();
+      text = kind === 'JSON' ? formatJson(content, tabSize) : formatXml(content, tabSize);
+    } catch (err) {
+      errorToast(err, `This ${kind} can’t be formatted.`);
+      return;
+    }
+    const host = h('div', { class: 'doc-content doc-pretty editor-host' });
+    this.contentEl.after(host);
+    this.contentEl.hidden = true;
+    const pretty = { host, source: null, kind };
+    this.pretty = pretty;
+    try {
+      pretty.source = await createCodeEditor(host, {
+        doc: text,
+        language: 'code',
+        languageName: kind,
+        readOnly: true,
+        spellcheck: false,
+        wrap: this.wrap,
+        lineNumbers: this.lineNumbers,
+        tabSize,
+        label: `${kind}, formatted`,
+        onCursor: () => this.updateCursor(),
+      });
+    } catch (err) {
+      if (this.pretty === pretty) this.pretty = null;
+      host.remove();
+      this.contentEl.hidden = false;
+      errorToast(err, 'The pretty view could not be opened.');
+      return;
+    }
+    if (this.pretty !== pretty) {
+      // Closed (or the document changed) while the editor was loading.
+      pretty.source.destroy();
+      host.remove();
+      return;
+    }
+    pretty.source.view.dom.classList.add('code-editor');
+    this.showNotice({
+      id: 'pretty',
+      type: 'info',
+      text: `Pretty view: the ${kind} formatted, read only. The file itself is unchanged.`,
+      actions: [{ label: 'Back to the file', onClick: () => this.togglePretty(false) }],
+    });
+    this.renderToolbar();
+    this.updateCursor();
+  }
+
+  closePretty() {
+    const pretty = this.pretty;
+    if (!pretty) return;
+    this.pretty = null;
+    pretty.source?.destroy();
+    pretty.host.remove();
+    this.contentEl.hidden = false;
+    this.hideNotice('pretty');
+    this.renderToolbar();
+    this.updateCursor();
+  }
+
+  /** The file name the document has on the computer ("Plan.md", "main.py"). */
+  fileName() {
+    return this.kind === 'local' ? this.local.name : downloadNameFor(this.doc);
+  }
+
+  /** Where the document is in the library: "Work/Notes/Plan.md". */
+  libraryPath() {
+    if (this.kind !== 'library') return null;
+    return [...folderPath(this.doc.folder_id).map((f) => f.name), this.fileName()].join('/');
+  }
+
+  /** The selected code, or all of it, as a Markdown code block. */
+  codeBlock() {
+    const view = this.cmView();
+    const text = view ? view.state.doc.toString() : this.editor?.getContent() ?? '';
+    const selected = view
+      ? view.state.selection.ranges.filter((r) => !r.empty).map((r) => view.state.sliceDoc(r.from, r.to)).join('\n')
+      : '';
+    const code = selected || text;
+    return code.trim() ? markdownCodeBlock(code, languageOf(this.doc)) : '';
+  }
+
+  /** Copy a Markdown document with its formatting, for an email, Word or Google Docs. */
+  copyFormatted() {
+    // Started right away (not after an await): browsers only allow copying during the click.
+    copyFormatted(this.exportInfo())
+      .then((ok) => toast(ok ? 'Copied with its formatting: paste it into an email, Word or Google Docs.' : 'Copying didn’t work in this browser.', { type: ok ? 'info' : 'error', timeout: ok ? 4000 : 5000 }))
+      .catch((err) => errorToast(err, 'The document could not be copied.'));
+  }
+
+  /** Copy the whole text on screen (the formatted JSON or XML in the pretty view). */
+  async copyAll() {
+    const text = this.cmView()?.state.doc.toString() ?? this.editor?.getContent() ?? '';
+    if (!text) {
+      toast('There is nothing to copy.', { timeout: 2000 });
+      return;
+    }
+    const ok = await copyText(text);
+    toast(ok ? (this.pretty ? `Copied the formatted ${this.pretty.kind}.` : 'Copied all the code.') : 'Copying didn’t work in this browser.', { type: ok ? 'info' : 'error', timeout: 2500 });
+  }
+
+  async copyCodeBlock() {
+    const block = this.codeBlock();
+    if (!block) {
+      toast('There is nothing to copy.', { timeout: 2000 });
+      return;
+    }
+    const ok = await copyText(block);
+    toast(ok ? 'Copied as a Markdown code block.' : 'Copying didn’t work in this browser.', { type: ok ? 'info' : 'error', timeout: 2500 });
   }
 
   openTextTools(anchor) {
@@ -649,12 +985,16 @@ export class DocumentPane {
     openMenu(anchor, textToolsMenu(() => this.cmView(), {
       code: this.type === 'code',
       tabSize: this.type === 'code' ? this.codeSettings().tabSize : 4,
+      cm: cm || null,
       toggleComment: cm ? (view) => cm.toggleComment(view) : null,
+      fileName: this.fileName(),
+      libraryPath: this.libraryPath(),
+      codeBlock: this.type === 'code' ? () => this.codeBlock() : null,
     }), { align: 'end' });
   }
 
   async copyAsImage() {
-    const source = this.editor?.source;
+    const source = this.activeSource;
     if (!source) return;
     const { copyEditorImage } = await import('./codeimage.js');
     copyEditorImage(source.cm, source.view, classHighlighter(source.cm), { title: this.title, tabSize: this.codeSettings().tabSize });
@@ -680,6 +1020,8 @@ export class DocumentPane {
 
   openLanguagePicker(anchor) {
     const fromName = languageForFile(this.title);
+    const detected = fromName ? null : this.doc.detectedLanguage;
+    const automatic = fromName ? `From the file name (${fromName})` : detected ? `From the content (${detected})` : 'From the file name';
     const current = this.doc.language || null;
     const input = h('input', { type: 'search', class: 'lang-search', placeholder: 'Find a language', 'aria-label': 'Find a language', spellcheck: 'false', autocomplete: 'off' });
     const list = h('div', { class: 'lang-list', role: 'listbox', 'aria-label': 'Languages' });
@@ -698,7 +1040,7 @@ export class DocumentPane {
       const q = input.value.trim().toLowerCase();
       const matches = LANGUAGES.filter((l) => !q || l.name.toLowerCase().includes(q) || (l.alias || []).some((a) => a.includes(q)) || (l.ext || []).some((e) => e === q.replace(/^\./, '')));
       list.replaceChildren(...[
-        q ? null : option(`From the file name${fromName ? ` (${fromName})` : ''}`, null),
+        q ? null : option(automatic, null),
         q ? null : option('Plain text', 'Plain text'),
         ...matches.map((l) => option(l.name, l.name, (l.ext || []).slice(0, 3).map((e) => `.${e}`).join(' '))),
       ].filter(Boolean));
@@ -749,6 +1091,7 @@ export class DocumentPane {
   }
 
   async applyLanguage() {
+    if (this.pretty && this.prettyKind() !== this.pretty.kind) this.closePretty();
     const name = languageOf(this.doc);
     const found = await this.editor?.setLanguage?.(name);
     if (name && found === false) toast(`Highlighting for ${name} could not be loaded.`, { type: 'warning' });
@@ -800,12 +1143,19 @@ export class DocumentPane {
       const label = this.local ? (this.local.mixedEol ? `Mixed (mostly ${eolLabel(this.local.eol)})` : eolLabel(this.local.eol)) : eolLabel(this.eol);
       eol = h('span', { class: 'status-eol', title: 'Line endings', text: label });
     }
-    const encoding = h('span', { class: 'status-encoding', title: 'Text encoding', text: this.local ? encodingLabel(this.local.encoding) : 'UTF-8' });
+    let encoding;
+    if (this.local?.bytes) {
+      encoding = h('button', { type: 'button', class: 'status-btn status-encoding', title: 'Text encoding: reopen the file with another', text: encodingLabel(this.local.encoding) });
+      encoding.addEventListener('click', () => this.chooseEncoding(encoding));
+    } else {
+      encoding = h('span', { class: 'status-encoding', title: 'Text encoding', text: this.local ? encodingLabel(this.local.encoding) : 'UTF-8' });
+    }
     let kind;
     let indent = null;
     if (this.type === 'code') {
       const language = languageOf(this.doc) || 'Plain text';
-      kind = h('button', { type: 'button', class: 'status-btn status-kind', title: 'Language for highlighting', text: language });
+      const how = this.doc.language ? '' : languageForFile(this.title) ? ' (from the file name)' : this.doc.detectedLanguage ? ' (from the content)' : '';
+      kind = h('button', { type: 'button', class: 'status-btn status-kind', title: `Language for highlighting${how}`, text: language });
       kind.addEventListener('click', () => this.openLanguagePicker(kind));
       const code = this.codeSettings();
       indent = h('button', { type: 'button', class: 'status-btn status-indent', title: 'Indentation', text: code.tabs ? `Tabs: ${code.tabSize}` : `Spaces: ${code.tabSize}` });
@@ -861,7 +1211,7 @@ export class DocumentPane {
 
   updateCursor() {
     if (!this.cursorEl) return;
-    const info = this.editor?.cursorInfo?.();
+    const info = this.pretty ? this.pretty.source?.cursorInfo() : this.editor?.cursorInfo?.();
     this.cursorEl.textContent = info
       ? `Ln ${formatNumber(info.line)}, Col ${formatNumber(info.col)}${info.selected ? ` (${formatNumber(info.selected)} selected)` : ''}`
       : '';
@@ -880,7 +1230,13 @@ export class DocumentPane {
     }
     const words = chars > 3_000_000 ? null : countWords(text);
     const wordText = words === null ? '' : `${formatNumber(words)} word${words === 1 ? '' : 's'} · `;
-    this.statsEl.textContent = `${wordText}${charText}`;
+    let readText = '';
+    if (words) {
+      const minutes = Math.round(words / READING_WPM);
+      readText = ` · ${minutes < 1 ? 'under 1' : formatNumber(minutes)} min read`;
+    }
+    this.statsEl.textContent = `${wordText}${charText}${readText}`;
+    this.statsEl.title = words ? `Reading time at about ${READING_WPM} words a minute` : '';
   }
 
   // ------------------------------------------------------------------ Notices
@@ -973,6 +1329,7 @@ export class DocumentPane {
 
   async restoreDraft(draft) {
     this.hideNotice('draft');
+    this.closePretty();
     if (draft.eol) this.eol = draft.eol === 'crlf' ? 'crlf' : 'lf';
     this.suppressChange = true;
     try {
@@ -1134,6 +1491,7 @@ export class DocumentPane {
   }
 
   async replaceContent(content, meta) {
+    this.closePretty();
     this.savedContent = content;
     this.baseHash = meta.hash;
     this.eol = meta.eol === 'crlf' ? 'crlf' : 'lf';
@@ -1217,16 +1575,36 @@ export class DocumentPane {
     }
   }
 
-  /** A file from the computer goes into the library. */
+  /**
+   * A file from the computer goes into the library. Pictures beside it in the folder or .zip
+   * it was opened from are uploaded too, and its links then point at the uploaded copies.
+   */
   async saveToLibrary() {
+    let content = this.editor.getContent();
+    let media = [];
+    if (this.type === 'markdown' && this.local.pictures && this.local.path) {
+      try {
+        const { bringLocalPictures } = await import('./importer.js');
+        const result = await bringLocalPictures(content, this.local);
+        ({ content, media } = result);
+        if (result.problems.length) {
+          const names = result.problems.map((p) => p.path.split('/').pop());
+          toast(`${names.length === 1 ? 'A picture' : `${names.length} pictures`} couldn’t be added: ${names.slice(0, 3).join(', ')}${names.length > 3 ? '…' : ''}. ${result.problems[0].reason}`, { type: 'warning', timeout: 10000 });
+        }
+      } catch (err) {
+        errorToast(err, 'The pictures could not be uploaded, so nothing was saved.');
+        return;
+      }
+    }
     const body = {
       type: this.type,
       ext: this.local.ext,
       title: this.local.title,
       language: this.type === 'code' && this.doc.language !== this.local.language ? this.doc.language : null,
-      content: this.editor.getContent(),
+      content,
       eol: this.local.eol === 'crlf' ? 'crlf' : 'lf',
       font: this.doc.font,
+      media,
     };
     let res;
     try {
@@ -1283,7 +1661,9 @@ export class DocumentPane {
     narrowQuery.removeEventListener('change', this.onScreenChange);
     this.saveFontSoon.flush();
     for (const off of this.unsubscribe) off();
+    this.closePretty();
     this.editor?.destroy();
+    this.local?.pictures?.release();
     this.el.remove();
   }
 }

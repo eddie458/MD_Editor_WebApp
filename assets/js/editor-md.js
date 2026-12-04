@@ -62,14 +62,17 @@ function joinFrontMatter(block, body) {
 export class MarkdownEditor {
   /**
    * host: the scrolling element to fill. editable: false allows only Read and Source (read-only).
-   * documentId: the library document images are uploaded for.
+   * documentId: the library document images are uploaded for. pictures: for a file opened from
+   * a folder, src => a promise of a URL that shows that picture from the folder in the Read
+   * view (or null).
    */
-  constructor({ host, findHost = null, content, mode, editable, documentId = null, onChange, onCursor, onMode }) {
+  constructor({ host, findHost = null, content, mode, editable, documentId = null, pictures = null, onChange, onCursor, onMode }) {
     this.host = host;
     this.findHost = findHost;
     this.content = content;
     this.editable = editable;
     this.documentId = documentId;
+    this.pictures = pictures;
     this.onChange = onChange;
     this.onCursor = onCursor;
     this.onMode = onMode;
@@ -129,7 +132,7 @@ export class MarkdownEditor {
     const article = h('article', { class: 'md-body' });
     this.host.append(article);
     this.article = article;
-    await renderMarkdown(this.content, article);
+    await renderMarkdown(this.content, article, { resolveImage: this.pictures });
   }
 
   async mountSource() {
