@@ -1,0 +1,12 @@
+# Built once on the Mac; never deployed
+/tools/node_modules/
+
+# Your documents and settings. They live outside the repo on the server;
+# this line only guards a local test copy.
+/md-data/
+
+# Local test output
+/tests/tmp/
+
+.DS_Store
+*.log
