@@ -96,7 +96,7 @@ Everything you create lives in `md-data`:
 | --- | --- |
 | `config.php` | Settings written by the setup page, including a secret key. Keep it private. |
 | `app.sqlite`, `app.sqlite-wal`, `app.sqlite-shm` | The library database: titles, folders, tags, the search index, settings and your account. |
-| `files/` | Your documents, as `.md` and `.txt` files, saved byte for byte with their line endings. |
+| `files/` | Your documents, saved byte for byte with their line endings: `.md` and `.txt` files, and code files as `.code` whatever their language, so the server never runs them. |
 | `media/` | Images you added to documents. |
 | `versions/` | Earlier copies of documents, saved automatically before changes overwrite them. |
 | `sessions/`, `logs/` | Sign-in sessions and the PHP error log. |

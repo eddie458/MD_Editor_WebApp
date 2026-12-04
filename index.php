@@ -30,6 +30,7 @@ header("Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-$n
   <link rel="icon" href="assets/img/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="assets/fonts/fonts.css">
   <link rel="stylesheet" href="assets/vendor/milkdown.css">
+  <link rel="stylesheet" href="assets/vendor/katex/katex.css">
   <link rel="stylesheet" href="assets/css/app.css">
   <script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES) ?>">
     // Apply the saved light or dark theme before the page paints, so it never flashes.
@@ -38,7 +39,10 @@ header("Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-$n
         var t = localStorage.getItem('mde.theme') || 'system';
         var dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-        if (localStorage.getItem('mde.sidebar') === 'hidden') document.documentElement.dataset.sidebar = 'hidden';
+        // On a phone the library is a drawer that starts closed.
+        if (localStorage.getItem('mde.sidebar') === 'hidden' || window.matchMedia('(max-width: 860px)').matches) {
+          document.documentElement.dataset.sidebar = 'hidden';
+        }
       } catch (e) {}
     })();
   </script>
@@ -57,15 +61,14 @@ header("Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-$n
       </div>
       <div class="topbar-spacer"></div>
       <div class="topbar-actions">
-        <button type="button" class="btn auth-only" id="new-button" aria-haspopup="menu">New</button>
-        <button type="button" class="btn" id="open-button" title="Open .md or .txt files from your computer (Ctrl+O)">Open file</button>
+        <button type="button" class="btn auth-only" id="new-button" aria-haspopup="menu" title="New document"><span class="btn-label">New</span></button>
+        <button type="button" class="btn" id="open-button" title="Open Markdown, text or code files from your computer (Ctrl+O)"><span class="btn-label">Open file</span></button>
         <button type="button" class="icon-btn" id="theme-button" aria-label="Light or dark theme"></button>
         <button type="button" class="icon-btn auth-only" id="settings-button" title="Settings" aria-label="Settings"></button>
         <button type="button" class="btn btn-primary guest-only" id="signin-button">Sign in</button>
         <button type="button" class="btn btn-quiet auth-only" id="account-button" aria-haspopup="menu"></button>
       </div>
-      <input type="file" id="file-input" multiple hidden
-        accept=".md,.markdown,.mdown,.mkd,.mkdn,.txt,.text,.log,text/markdown,text/plain">
+      <input type="file" id="file-input" multiple hidden>
     </header>
     <div class="workspace">
       <aside class="sidebar auth-only" id="sidebar" aria-label="Library"></aside>

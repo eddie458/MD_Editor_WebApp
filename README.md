@@ -1,19 +1,30 @@
 # MD Editor
 
-A private Markdown and plain-text editor for your own website. It runs on ordinary PHP hosting,
-such as Hostinger shared hosting, with no Node.js, database server or build step on the server.
+A private editor for Markdown, plain text and code, for your own website. It runs on ordinary PHP
+hosting, such as Hostinger shared hosting, with no Node.js, database server or build step on the
+server.
 
-- **Anyone** who opens the site can drop a `.md` or `.txt` file on it to read it. The file stays
-  in their browser and is never uploaded.
-- **You**, signed in, get a library: folders, tags, search, a visual editor and a source editor,
-  and images. Everything is saved on your hosting account.
+- **Anyone** who opens the site can drop a Markdown, text or code file on it to read it. The file
+  stays in their browser and is never uploaded.
+- **You**, signed in, get a library: folders, tags, search, a visual editor, a source editor, a
+  code editor and images. Everything is saved on your hosting account.
 
-## Features (Phase 1)
+## Features
 
 **Viewer**
-- Drag and drop `.md` or `.txt` files anywhere on the page, or use **Open file** (⌘O / Ctrl+O).
+- Drag and drop files anywhere on the page, or use **Open file** (⌘O / Ctrl+O). Markdown files
+  (`.md`, `.markdown`…) open as Markdown, `.txt` and `.log` files as text, and anything else as
+  code. Pictures and other binary files aren't opened as documents.
 - GitHub-style Markdown: tables, task lists, footnotes, alerts such as `> [!NOTE]` and
   highlighted code blocks. Front matter is shown as a small card.
+- Math with [KaTeX](https://katex.org): `$E = mc^2$` inside a sentence, or a formula between two
+  lines of `$$`.
+- Diagrams with [Mermaid](https://mermaid.js.org) in a ` ```mermaid ` code block: flowcharts,
+  sequence, class, state and ER diagrams, Gantt charts, pie charts, mind maps, timelines and
+  more. They follow the light or dark theme.
+- A line with only `[toc]` becomes a table of contents. A line with `<!-- pagebreak -->` starts a
+  new page when the document is printed.
+- Code blocks have buttons to copy the code, as text or as a picture.
 - Text files in UTF-8, UTF-16 or Windows-1252 (ANSI) are detected and shown correctly. Their line
   endings (LF or CRLF) are kept when you save.
 
@@ -22,18 +33,67 @@ such as Hostinger shared hosting, with no Node.js, database server or build step
 - Full-text search over titles, text and tags. Accents don't matter ("cafe" finds "café").
 - Drag documents from the list onto a folder in the sidebar to move them.
 - **Save to library** keeps a file you opened from your computer, and it warns about duplicates.
+- **Lock against changes** (in a document's **More** menu) keeps a finished document or a code
+  file from being changed by accident. It opens read-only, and the server refuses to save it
+  until you unlock it.
 
 **Markdown documents** have three views:
 - **Read**: the finished document.
 - **Edit**: a visual editor ([Milkdown Crepe](https://milkdown.dev)). Type `/` for headings,
-  lists, tables, code and images.
+  lists, tables, code and images. Formulas and diagrams show a preview as you type.
 - **Source**: the Markdown text, with highlighting ([CodeMirror 6](https://codemirror.net)).
+
+In every view, the **outline** beside the document lists its headings. Click one to go there; the
+heading you are reading is highlighted. While you edit (in **Edit** or **Source**):
+- **Find and replace** (⌘F) with match case, whole word and regular expressions. With a regular
+  expression, `$1` in the replacement puts back what the first group matched.
+- **Paste as Markdown**: paste from a web page, Word or Google Docs, and headings, bold and italic,
+  lists, links, tables and code blocks arrive as Markdown.
+- **Emoji**: the smiley button opens a searchable picker that remembers the ones you use. In
+  **Edit**, `:rocket:` becomes 🚀 when you type the closing colon. In **Source**, typing `:roc`
+  suggests emoji.
 
 **Text documents** (`.txt`)
 - Find and replace with match case, whole word and regular expressions.
 - Go to line, word wrap and line numbers.
 - **Download as…** picks the encoding (UTF-8, UTF-8 with BOM, UTF-16 LE/BE, Windows-1252,
   ISO-8859-1) and line endings (LF, CRLF, CR). It warns about characters the encoding can't hold.
+
+**Code files**
+- Syntax colors for 143 languages, among them Python, JavaScript, TypeScript, PHP, HTML, CSS,
+  JSON, XML, YAML, SQL, shell, PowerShell, C, C++, C#, Java, Kotlin, Swift, Go, Rust and Ruby.
+  The file name picks the language. Click it in the status bar to choose another.
+- Code is only shown and edited, never run. There is no run button, terminal, debugger or error
+  checker, and the server stores every code file as `.code`, whatever its language.
+- Bracket matching, closing brackets added for you, folding, and ⌘/ to comment lines out.
+- Spaces or tabs and the tab width, per file, from the status bar. Defaults for these, and for
+  showing spaces and tabs and font ligatures, are in **Settings → Code files**.
+- **Copy as a picture**: the code, or only the selected lines, drawn with its colors.
+- **Copy a link to lines** (in **More**, with lines selected): the link opens the file with those
+  lines highlighted. Text documents have it too.
+- **New → Code file…** asks for a file name such as `main.py`.
+
+**Text tools** (the wand button, in text documents, code files and the Markdown Source view)
+- Change case; sort lines (A to Z, Z to A, shortest first, reversed or shuffled); remove
+  duplicate, repeated, empty or blank lines; join lines.
+- Trim or squeeze spaces, turn tabs into spaces or leading spaces into tabs.
+- URL, Base64 and HTML encoding and decoding.
+- Pretty or compact JSON and XML. Numbers stay exactly as written: `1.50` stays `1.50`.
+- Insert the date and time, and in code files comment or uncomment lines.
+
+A tool changes the selection, or the whole document when nothing is selected. ⌘Z undoes it.
+
+**Print and export** (**More → Export as PDF or web page…**)
+- **PDF**: your browser's print dialog opens; choose **Save as PDF** as the printer. Pick the
+  paper size and margins, add a table of contents, and start each level-1 or level-2 heading on a
+  new page. Documents always print in the light theme.
+- **Web page**: one `.html` file with the styles, pictures, diagrams and formulas inside. It has no
+  scripts and opens in any browser, also offline.
+
+**On a phone or tablet**
+- The sidebar slides in from the side, the document toolbar keeps the main buttons (the others
+  move to **More**), and the outline opens over the document.
+- Buttons are larger for fingers, and the search box opens when you tap it.
 
 **Everywhere**
 - A font, size and line spacing for each document, plus defaults in **Settings**. The fonts are
@@ -74,10 +134,12 @@ On Windows and Linux, use Ctrl where this says ⌘.
 | --- | --- |
 | ⌘S | Save now (or **Save to library** for a file you opened) |
 | ⌘O | Open files from your computer |
-| ⌘P | Print the current document |
+| ⌘P | Print, or save as PDF from the print dialog (**Export** has the page options) |
 | `/` | Jump to the search box |
-| ⌘F | Find and replace (Source view and text documents; Ctrl+H also works on Windows) |
+| ⌘F | Find and replace while editing (Ctrl+H also works on Windows, except in the **Edit** view) |
+| Enter, ⇧Enter | Next or previous match, in the find bar |
 | ⌘⌥G (Ctrl+G) | Go to line |
+| ⌘/ | Comment or uncomment lines (code files) |
 | ⌘B, ⌘I, ⌘E, ⌘⇧X | Bold, italic, code, strikethrough (Source view) |
 | ⌘K | Insert a link (Source view) |
 | ⌘⌥1 … ⌘⌥6, ⌘⌥0 | Heading level 1–6, or back to a paragraph (Source view) |
@@ -92,7 +154,7 @@ On Windows and Linux, use Ctrl where this says ⌘.
 | `pears -"green pears"` | leave out a whole phrase |
 | `pea` | contain words that start with "pea" (the last word you type matches as a prefix) |
 
-The type menu above the results narrows them to Markdown or text documents.
+The type menu above the results narrows them to Markdown documents, text documents or code files.
 
 ### About the visual editor
 
@@ -109,11 +171,13 @@ The type menu above the results narrows them to Markdown or text documents.
   `api/` the JSON API, `media.php` your images (after checking that you are signed in) and
   `setup.php` the first run.
 - **Data**: in `md-data`, next to `public_html`, so it is outside anything the web server
-  publishes. Git deploys never touch it. Documents are kept as real `.md`/`.txt` files. The
-  database holds titles, folders, tags, settings and an FTS5 search index.
+  publishes. Git deploys never touch it. Documents are kept as real files: `.md` and `.txt`, and
+  `.code` for code files whatever their language. The database holds titles, folders, tags,
+  settings and an FTS5 search index.
 - **Browser**: ES modules with no build step (`assets/js`). The large libraries (Milkdown,
-  CodeMirror, markdown-it, DOMPurify, highlight.js) are bundled once into `assets/vendor` and
-  loaded only when needed.
+  CodeMirror, markdown-it, DOMPurify, highlight.js, KaTeX, Mermaid, Turndown and the emoji list)
+  are bundled once into `assets/vendor` and loaded only when needed. A document without diagrams
+  never downloads Mermaid, for example.
 
 ### Security
 
@@ -126,6 +190,12 @@ The type menu above the results narrows them to Markdown or text documents.
 - A strict Content Security Policy with a per-page nonce means no inline scripts run.
 - Rendered Markdown goes through DOMPurify, and `javascript:` links are removed. Nothing in a
   document ever runs, whether it is a script, an `onerror=` attribute or code in a code block.
+- Code files are text to the app and the server. Nothing runs them, and they are stored as
+  `.code` outside the web folder, so the server can't execute one either.
+- Formulas are drawn by KaTeX with `trust` off, so they can't add links, pictures or HTML.
+  Diagrams are drawn by Mermaid in `strict` mode: no scripts or click actions, and a diagram
+  can't change those settings.
+- Exported web pages contain no scripts.
 - `.htaccess` blocks `app/`, `tools/`, `tests/`, `docs/`, hidden files, databases and stray
   `.md`/`.txt` files from the web.
 
@@ -176,18 +246,13 @@ docs/DEPLOY.md                    Hostinger deployment guide
 
 ## Roadmap
 
-- **Phase 2**:
-  - math (KaTeX) and diagrams (Mermaid);
-  - document outline and themes;
-  - HTML and PDF export;
-  - paste as Markdown;
-  - find and replace in the visual editor;
-  - emoji picker;
-  - mobile layout;
-  - a code editor for source files (edit and save only; code is never run);
-  - text tools such as sort lines, change case and trim.
-- **Phase 3**: version history screen, more trash tools, import/export and backups.
-- **Later, if needed**: MySQL as an alternative to SQLite.
+- **Phase 1** (done): the viewer, the library, the visual and source editors, text documents and
+  fonts.
+- **Phase 2** (done): code files, text tools, math and diagrams, the outline, PDF and web page
+  export, paste as Markdown, find and replace in the visual editor, emoji and the phone layout.
+- **Phase 3**: version history screen, comparing two files, more trash tools, import/export and
+  backups.
+- **Later, if needed**: auto-completion, and MySQL as an alternative to SQLite.
 
 ## Licenses
 

@@ -1,8 +1,15 @@
 // The Markdown editor: Read (rendered), Edit (visual, Milkdown Crepe) and Source (CodeMirror).
-import { createCodeEditor, loadCodeMirror, makeTheme, markdownKeys } from './cm.js';
-import { frontMatterElement, renderMarkdown, splitFrontMatterBlock } from './viewer.js';
+// Also gives the document pane the outline, find and replace, emoji and paste as Markdown.
+import { createCodeEditor, languageList, loadCodeMirror, makeTheme, markdownKeys } from './cm.js';
+import { frontMatterElement, headingsIn, renderMarkdown, splitFrontMatterBlock } from './viewer.js';
 import { altTextFor, imageFilesFrom, isImageFile, uploadImage } from './images.js';
 import { errorToast, h, toast } from './ui.js';
+import { markdownHeadings } from './outline.js';
+import { htmlToMarkdown, isOnlyImage, preloadPaste, richHtml, wantsConversion } from './paste.js';
+import { emojiCompletions, emojiForCode, loadEmoji } from './emoji.js';
+import { diagramErrorMessage, renderDiagram } from './diagrams.js';
+import { mathToString } from './math.js';
+import { VisualFind } from './vsearch.js';
 
 let milkdownPromise = null;
 
@@ -24,6 +31,28 @@ function tidyVisualMarkdown(markdown) {
     .replace(/!\[1\.00\]\(/g, '![](');
 }
 
+function escapeHtml(text) {
+  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Previews under code blocks in the visual editor: ```mermaid draws the diagram and ```math the
+ * formula. (```LaTeX blocks, which the editor makes for $$ math, are shown by Crepe itself.)
+ */
+function codePreview(language, content, apply) {
+  const lang = String(language || '').toLowerCase();
+  if (!content.trim()) return null;
+  if (lang === 'mermaid') {
+    renderDiagram(content).then(apply, (err) => apply(`<p class="diagram-error">${escapeHtml(`This diagram couldn’t be drawn: ${diagramErrorMessage(err)}`)}</p>`));
+    return undefined;
+  }
+  if (lang === 'math') {
+    mathToString(content, true).then(apply);
+    return undefined;
+  }
+  return null;
+}
+
 /** Put front matter (kept out of the visual editor) back in front of the Markdown. */
 function joinFrontMatter(block, body) {
   if (!block) return body;
@@ -35,8 +64,9 @@ export class MarkdownEditor {
    * host: the scrolling element to fill. editable: false allows only Read and Source (read-only).
    * documentId: the library document images are uploaded for.
    */
-  constructor({ host, content, mode, editable, documentId = null, onChange, onCursor, onMode }) {
+  constructor({ host, findHost = null, content, mode, editable, documentId = null, onChange, onCursor, onMode }) {
     this.host = host;
+    this.findHost = findHost;
     this.content = content;
     this.editable = editable;
     this.documentId = documentId;
@@ -78,6 +108,9 @@ export class MarkdownEditor {
   }
 
   teardown() {
+    this.find?.destroy();
+    this.find = null;
+    this.outlineTargets = [];
     if (this.crepe) {
       const crepe = this.crepe;
       this.crepe = null;
@@ -95,6 +128,7 @@ export class MarkdownEditor {
   async mountRead() {
     const article = h('article', { class: 'md-body' });
     this.host.append(article);
+    this.article = article;
     await renderMarkdown(this.content, article);
   }
 
@@ -109,16 +143,40 @@ export class MarkdownEditor {
       spellcheck: this.editable,
       label: 'Markdown source',
       keys: this.editable ? markdownKeys : [],
+      completions: this.editable ? [emojiCompletions] : [],
       onChange: () => this.onChange?.(),
       onCursor: () => this.onCursor?.(),
-      onPaste: (e, view) => this.takeImages(e, e.clipboardData, view, false),
+      onPaste: (e, view) => this.takeImages(e, e.clipboardData, view, false) || this.pasteSource(e, view),
       onDrop: (e, view) => this.takeImages(e, e.dataTransfer, view, true),
     });
     this.source.view.dom.classList.add('source-editor');
+    if (this.editable) {
+      preloadPaste();
+      loadEmoji().catch(() => {});
+    }
+  }
+
+  /** Paste HTML (from a web page, Word, Google Docs) into the Source view as Markdown. */
+  pasteSource(e, view) {
+    if (!this.editable || !wantsConversion(e.clipboardData)) return false;
+    const doc = richHtml(e.clipboardData.getData('text/html'));
+    if (!doc) return false;
+    e.preventDefault();
+    const plain = e.clipboardData.getData('text/plain');
+    const source = this.source;
+    htmlToMarkdown(doc)
+      .catch(() => null)
+      .then((markdown) => {
+        if (this.source !== source) return;
+        const text = markdown ?? plain;
+        view.dispatch(view.state.update(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: 'input.paste' }));
+      });
+    return true;
   }
 
   async mountVisual() {
     const [lib, cm] = await Promise.all([loadMilkdown(), loadCodeMirror()]);
+    this.lib = lib;
     const root = h('div', { class: 'visual-host' });
     this.host.append(root);
     const original = this.content;
@@ -135,21 +193,42 @@ export class MarkdownEditor {
       .addFeature(lib.toolbar)
       .addFeature(lib.placeholder, { text: 'Start writing, or type / to add a heading, list, table…', mode: 'doc' })
       .addFeature(lib.table)
-      .addFeature(lib.codeMirror, { languages: cm.languages, theme: makeTheme(cm) })
+      .addFeature(lib.codeMirror, { languages: languageList(cm), theme: makeTheme(cm), renderPreview: codePreview })
+      .addFeature(lib.latex, { katexOptions: { throwOnError: false, trust: false, strict: 'ignore' } })
       .addFeature(lib.topBar);
+    // Find and replace (highlights the matches).
+    crepe.editor.use(lib.$prose(() => lib.searchPlugin()));
+    // :smile: becomes 😄 when the closing colon is typed (not inside code).
+    crepe.editor.use(lib.$inputRule(() => new lib.InputRule(/(?:^|[\s([{"'])(:([a-z0-9_+-]{2,}):)$/i, (state, match, start, end) => {
+      const char = emojiForCode(match[2]);
+      if (!char) return null;
+      const from = start + match[0].length - match[1].length;
+      if (state.doc.resolve(from).marks().some((m) => m.type.name === 'inlineCode')) return null;
+      return state.tr.insertText(char, from, end);
+    })));
     // Write Markdown the way most people do: "-" for bullets and "---" for rules.
     crepe.editor.config((ctx) => {
       ctx.update(lib.remarkStringifyOptionsCtx, (prev) => ({ ...prev, bullet: '-', rule: '-' }));
       // Images dropped or pasted into the visual editor go to the server, named after the file.
       ctx.update(lib.uploadConfig.key, (prev) => ({ ...prev, uploader: (files, schema) => this.uploadDropped(files, schema) }));
+      // Formatted text pasted from a web page, Word or Google Docs arrives as Markdown. (Props on
+      // the view come before the editor's own paste handling.)
+      ctx.update(lib.editorViewOptionsCtx, (prev) => ({ ...prev, handlePaste: (view, event) => this.pasteVisual(view, event) }));
     });
     crepe.on((listener) => {
       listener.markdownUpdated(() => {
-        if (this.crepe === crepe) this.onChange?.();
+        if (this.crepe !== crepe) return;
+        this.onChange?.();
+        this.refreshFind();
       });
     });
     await crepe.create();
     this.crepe = crepe;
+    if (this.editable) {
+      preloadPaste();
+      loadEmoji().catch(() => {});
+    }
+    if (this.findHost) this.find = new VisualFind({ host: this.findHost, lib, getView: () => this.pmView() });
     this.visualOriginal = original;
     this.frontMatter = block;
     // Crepe writes Markdown in its own style (for example "-" for bullets). Until the text
@@ -165,6 +244,140 @@ export class MarkdownEditor {
       if (topBar) topBar.after(card);
       else root.prepend(card);
     }
+  }
+
+  /** The visual editor's ProseMirror view (Edit mode only). */
+  pmView() {
+    if (this.mode !== 'visual' || !this.crepe || !this.lib) return null;
+    try {
+      return this.crepe.editor.ctx.get(this.lib.editorViewCtx);
+    } catch {
+      return null;
+    }
+  }
+
+  pasteVisual(view, event) {
+    if (!this.editable) return false;
+    const data = event.clipboardData;
+    if (!wantsConversion(data)) return false;
+    const doc = richHtml(data.getData('text/html'));
+    // No formatting, or a copied picture (uploaded by the editor like any image): the editor's own handling.
+    if (!doc || (isOnlyImage(doc) && imageFilesFrom(data).length)) return false;
+    event.preventDefault();
+    const plain = data.getData('text/plain');
+    const crepe = this.crepe;
+    htmlToMarkdown(doc)
+      .catch(() => null)
+      .then((markdown) => {
+        if (this.crepe !== crepe) return;
+        if (markdown === null) {
+          view.dispatch(view.state.tr.insertText(plain).scrollIntoView());
+          return;
+        }
+        this.insertVisualMarkdown(markdown, plain);
+      });
+    return true;
+  }
+
+  /** Put Markdown at the cursor in the visual editor, as formatted content. */
+  insertVisualMarkdown(markdown, fallback = markdown) {
+    const lib = this.lib;
+    this.crepe?.editor.action((ctx) => {
+      const view = ctx.get(lib.editorViewCtx);
+      let doc = null;
+      try {
+        doc = ctx.get(lib.parserCtx)(markdown);
+      } catch {
+        doc = null;
+      }
+      if (!doc || typeof doc === 'string') {
+        view.dispatch(view.state.tr.insertText(fallback).scrollIntoView());
+        return;
+      }
+      view.dispatch(view.state.tr.replaceSelection(lib.Slice.maxOpen(doc.content)).scrollIntoView());
+    });
+  }
+
+  /** Type text at the cursor (the emoji picker uses this). */
+  insertText(text) {
+    if (!this.editable) return;
+    if (this.mode === 'source' && this.source) {
+      this.source.insertText(text);
+      this.source.focus();
+    } else if (this.mode === 'visual') {
+      const view = this.pmView();
+      if (!view) return;
+      view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+      view.focus();
+    }
+  }
+
+  // ------------------------------------------------------------------ Outline
+
+  /** The headings in the current view: [{ level, text }]. */
+  outline() {
+    let targets = [];
+    if (this.mode === 'source' && this.source) {
+      targets = markdownHeadings(this.source.getText());
+    } else if (this.mode === 'visual') {
+      const view = this.pmView();
+      view?.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'heading') {
+          targets.push({ level: node.attrs.level, text: node.textContent.trim(), pos });
+          return false;
+        }
+        return node.isBlock && !node.isTextblock;
+      });
+    } else if (this.mode === 'read' && this.article?.isConnected) {
+      targets = headingsIn(this.article);
+    }
+    this.outlineTargets = targets;
+    return targets.map(({ level, text }) => ({ level, text }));
+  }
+
+  /** Scroll to the heading at `index` in the list outline() gave. */
+  revealOutline(index) {
+    const target = this.outlineTargets?.[index];
+    if (!target) return;
+    if (this.mode === 'source' && this.source) {
+      this.source.revealLine(target.line);
+      return;
+    }
+    let el = target.el;
+    if (this.mode === 'visual') {
+      const view = this.pmView();
+      if (!view) return;
+      el = view.nodeDOM(target.pos);
+      try {
+        view.dispatch(view.state.tr.setSelection(this.lib.TextSelection.create(view.state.doc, target.pos + 1)));
+      } catch {
+        // The document changed; scrolling is enough.
+      }
+    }
+    if (el instanceof Element) {
+      const top = el.getBoundingClientRect().top - this.host.getBoundingClientRect().top + this.host.scrollTop - 12;
+      this.host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    }
+  }
+
+  /** The heading the reader is in: the last one above the top of the view (-1 before the first). */
+  outlineActive() {
+    const targets = this.outlineTargets || [];
+    if (!targets.length) return -1;
+    if (this.mode === 'source' && this.source) {
+      const line = this.source.topLine();
+      let active = -1;
+      targets.forEach((t, i) => { if (t.line <= line + 1) active = i; });
+      return active;
+    }
+    const view = this.mode === 'visual' ? this.pmView() : null;
+    const limit = this.host.getBoundingClientRect().top + 80;
+    let active = -1;
+    targets.forEach((t, i) => {
+      const el = view ? view.nodeDOM(t.pos) : t.el;
+      if (el instanceof Element && el.getBoundingClientRect().top <= limit) active = i;
+    });
+    return active;
   }
 
   /** The current Markdown text. */
@@ -214,6 +427,12 @@ export class MarkdownEditor {
 
   openSearch() {
     if (this.mode === 'source' && this.source) this.source.openSearch();
+    else if (this.mode === 'visual') this.find?.open();
+  }
+
+  /** Called after the visual editor's text changes, so the find bar's count stays right. */
+  refreshFind() {
+    if (this.find?.isOpen) this.find.refreshCount();
   }
 
   scrollRatio() {

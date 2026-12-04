@@ -1,10 +1,10 @@
 // MD Editor in the browser: starts the app and connects the top bar, files, keys and routes.
 import { api, onSignedOut, setCsrf } from './api.js';
 import { applySession, emit, on, refreshLibrary, signedIn, state } from './state.js';
-import { debounce, errorToast, h, isEditable, modKey, openMenu, toast } from './ui.js';
+import { debounce, errorToast, h, isEditable, modKey, openMenu, promptDialog, toast } from './ui.js';
 import { icon, setIcon } from './icons.js';
 import { initTheme } from './theme.js';
-import { readLocalFile } from './files.js';
+import { readLocalFile, stripExt, typeForName } from './files.js';
 import { isImageFile } from './images.js';
 import { HomeView, Sidebar } from './library.js';
 import * as tabs from './tabs.js';
@@ -15,6 +15,8 @@ import { pruneDrafts } from './drafts.js';
 import { createFolder } from './actions.js';
 
 const $ = (id) => document.getElementById(id);
+/** Tablets and phones: the library opens over the page instead of beside it. */
+const narrowQuery = window.matchMedia('(max-width: 860px)');
 const app = $('app');
 let home = null;
 let sidebar = null;
@@ -27,9 +29,10 @@ async function boot() {
   initTheme($('theme-button'));
   setIcon($('sidebar-toggle'), 'sidebar');
   setIcon($('settings-button'), 'sliders');
-  if (!localStorageValue('mde.sidebar') && window.matchMedia('(max-width: 860px)').matches) {
-    document.documentElement.dataset.sidebar = 'hidden';
-  }
+  // Icons for the New and Open buttons; on a phone only the icons show.
+  $('new-button').prepend(icon('plus', 16));
+  $('open-button').prepend(icon('upload', 16));
+  if (narrowQuery.matches) document.documentElement.dataset.sidebar = 'hidden';
 
   let session;
   try {
@@ -120,6 +123,7 @@ async function applyRoute(route) {
     }
     syncSearch(null);
     const pane = await tabs.openDoc(route.id);
+    if (pane && route.lines) pane.showLines(route.lines);
     if (pane && focusDocId === route.id) {
       focusDocId = null;
       pane.focus();
@@ -203,16 +207,34 @@ function wireTopbar() {
     const hidden = root.dataset.sidebar === 'hidden';
     if (hidden) delete root.dataset.sidebar;
     else root.dataset.sidebar = 'hidden';
+    if (narrowQuery.matches) return; // On a phone it's a drawer: don't remember it as open.
     try {
       localStorage.setItem('mde.sidebar', hidden ? 'shown' : 'hidden');
     } catch {
       // Ignore.
     }
   });
+  // The drawer closes after picking something in it, or a tap anywhere else.
+  const closeDrawer = () => {
+    if (narrowQuery.matches) document.documentElement.dataset.sidebar = 'hidden';
+  };
+  document.addEventListener('pointerdown', (e) => {
+    if (!narrowQuery.matches || document.documentElement.dataset.sidebar === 'hidden') return;
+    if (e.target.closest?.('#sidebar, #sidebar-toggle, .menu, .popover, dialog')) return;
+    closeDrawer();
+  }, true);
+  $('sidebar').addEventListener('click', (e) => {
+    if (e.target.closest('a[href]')) closeDrawer();
+  });
+  narrowQuery.addEventListener('change', () => {
+    if (narrowQuery.matches) closeDrawer();
+    else if (localStorageValue('mde.sidebar') !== 'hidden') delete document.documentElement.dataset.sidebar;
+  });
   $('new-button').addEventListener('click', (e) => {
     openMenu(e.currentTarget, [
       { label: 'Markdown document', icon: 'markdown', onClick: () => createDocument('markdown') },
       { label: 'Text document', icon: 'text', onClick: () => createDocument('text') },
+      { label: 'Code file…', icon: 'fileCode', onClick: () => createDocument('code') },
       'sep',
       { label: 'Folder…', icon: 'folderPlus', onClick: () => createFolder(currentFolderId()) },
     ], { align: 'end' });
@@ -231,10 +253,38 @@ function currentFolderId() {
   return route.kind === 'home' && route.view === 'folder' ? route.id : null;
 }
 
+/** Ask for a code file's name ("main.py"). A Markdown or .txt name makes that kind of document. */
+async function askCodeName() {
+  const name = await promptDialog({
+    title: 'New code file',
+    label: 'File name',
+    placeholder: 'main.py',
+    confirmLabel: 'Create',
+    hint: 'The extension picks the highlighting, and you can change the language later. Code is only shown and edited here; it never runs.',
+    maxLength: 200,
+    validate: (text) => {
+      if (!text) return 'Type a file name, such as main.py.';
+      if (/[\\/]/.test(text)) return 'A file name can’t contain / or \\.';
+      return null;
+    },
+  });
+  if (!name) return null;
+  const type = typeForName(name);
+  return type === 'code' ? { type, title: name } : { type, title: stripExt(name) || name };
+}
+
 async function createDocument(type, folderId = undefined) {
   const folder = folderId === undefined ? currentFolderId() : folderId;
+  let title = null;
+  if (type === 'code') {
+    const picked = await askCodeName();
+    if (!picked) return;
+    ({ type, title } = picked);
+  }
   try {
-    const res = await api.post('document.create', { type, content: '', folder_id: folder });
+    const body = { type, content: '', folder_id: folder };
+    if (title) body.title = title;
+    const res = await api.post('document.create', body);
     emit('docs-changed');
     refreshLibrary().catch(() => {});
     focusDocId = res.document.id;
@@ -329,7 +379,7 @@ function wireFiles() {
     e.preventDefault();
     e.stopPropagation();
     if (files.length && files.every(isImageFile)) {
-      toast(signedIn() ? 'To add images, open a Markdown document in Edit or Source view and drop them there.' : 'Only Markdown (.md) and text (.txt) files can be opened.', { type: 'warning' });
+      toast(signedIn() ? 'To add images, open a Markdown document in Edit or Source view and drop them there.' : 'Pictures can’t be opened as documents. Drop Markdown, text or code files.', { type: 'warning' });
       return;
     }
     openFiles(files);
@@ -359,6 +409,17 @@ function wireKeyboard() {
     if (modKey(e) && !e.altKey && !e.shiftKey && key === 'o') {
       e.preventDefault();
       $('file-input').click();
+      return;
+    }
+    // Find and replace in the open document, also when the cursor isn't in the text. In the Read
+    // view the browser's own find works as usual.
+    if (modKey(e) && !e.altKey && !e.shiftKey && key === 'f' && !e.defaultPrevented) {
+      const pane = tabs.activePane();
+      const mode = pane?.editor?.mode;
+      if (pane?.editor && mode !== 'read' && !document.querySelector('dialog[open]')) {
+        e.preventDefault();
+        pane.editor.openSearch();
+      }
       return;
     }
     if (modKey(e) && !e.altKey && !e.shiftKey && key === 'p') {

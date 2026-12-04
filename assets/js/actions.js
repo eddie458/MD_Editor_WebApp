@@ -7,7 +7,7 @@ import { api } from './api.js';
 import { emit, refreshLibrary } from './state.js';
 import { confirmDialog, errorToast, promptDialog, toast } from './ui.js';
 import { chooseFolder, editTagsDialog, exportDialog } from './dialogs.js';
-import { downloadBytes, encodeText, fileNameFor, mimeFor } from './files.js';
+import { downloadBytes, downloadNameFor, encodeText, mimeFor } from './files.js';
 
 const refresh = () => refreshLibrary().catch(() => {});
 
@@ -27,7 +27,8 @@ export async function renameDocument(doc) {
   let updated = null;
   await promptDialog({
     title: 'Rename',
-    label: 'Title',
+    label: doc.type === 'code' ? 'File name' : 'Title',
+    hint: doc.type === 'code' ? 'The extension (such as .py) sets the highlighting, unless you picked a language.' : '',
     value: doc.title,
     confirmLabel: 'Rename',
     maxLength: 200,
@@ -158,7 +159,7 @@ export async function downloadDocument(doc, content = null, eol = null) {
   try {
     const text = await contentOf(doc, content);
     const { bytes } = encodeText(text, 'utf-8', eol || doc.eol);
-    downloadBytes(bytes, fileNameFor(doc.title, doc.ext), `${mimeFor(doc.type)};charset=utf-8`);
+    downloadBytes(bytes, downloadNameFor(doc), `${mimeFor(doc.type)};charset=utf-8`);
   } catch (err) {
     errorToast(err);
   }

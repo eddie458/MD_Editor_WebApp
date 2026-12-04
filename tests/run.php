@@ -50,6 +50,12 @@ $check('title: first line when there is no heading', TextInfo::deriveTitle('mark
 $check('title: text file first line', TextInfo::deriveTitle('text', "\r\n  Shopping list  \r\npears\r\n"), 'Shopping list');
 $check('title: empty document', TextInfo::deriveTitle('markdown', "\n \n"), null);
 $check('title: long first lines are clipped', TextInfo::deriveTitle('text', str_repeat('word ', 30)), rtrim(substr(str_repeat('word ', 30), 0, 79)) . '…');
+$check(
+    'title: [toc], page breaks and formula blocks are skipped',
+    TextInfo::deriveTitle('markdown', "\\[toc]\n\n\\\\pagebreak\n\n\$\$\nE = mc^2\n\$\$\n\nEnergy notes\n"),
+    'Energy notes'
+);
+$check('title: code file first line', TextInfo::deriveTitle('code', "\n#!/usr/bin/env python3\nprint(1)\n"), '#!/usr/bin/env python3');
 
 // ------------------------------------------------------------------ Summaries
 
@@ -59,6 +65,21 @@ $check(
     'First paragraph line second line.'
 );
 $check('summary: skips code blocks and images', TextInfo::summary('markdown', "```\ncode\n```\n![pic](a.png)\n\nReal text\n"), 'Real text');
+$check('summary: skips [toc] and page breaks', TextInfo::summary('markdown', "# Title\n\n[toc]\n\n<!-- pagebreak -->\n\nFirst text.\n"), 'First text.');
+$check(
+    'summary: skips them as the visual editor saves them',
+    TextInfo::summary('markdown', "\\[toc]\n\n\\\\pagebreak\n\n\\\\newpage\n\nAfter the marks.\n"),
+    'After the marks.'
+);
+$check('summary: skips formula blocks', TextInfo::summary('markdown', "\$\$\n\\int_0^1 x\\,dx\n\$\$\n\nAfter math.\n"), 'After math.');
+$check('summary: a formula block ends the paragraph', TextInfo::summary('markdown', "Before it.\n\$\$\nx^2\n\$\$\nAfter it.\n"), 'Before it.');
+$check('summary: inline formulas stay in the text', TextInfo::summary('markdown', "Area is \$\\pi r^2\$ here.\n"), 'Area is $\pi r^2$ here.');
+$check('summary: code files collapse whitespace', TextInfo::summary('code', "def main():\n    return 1\n"), 'def main(): return 1');
+$check(
+    'summary: a long file cut inside a character',
+    TextInfo::summary('code', str_repeat('a', 1999) . 'é and more'),
+    str_repeat('a', 239) . '…'
+);
 $check('summary: text files join lines', TextInfo::summary('text', "pears\r\nbananas\r\n\r\napples\r\n"), 'pears bananas apples');
 
 // ------------------------------------------------------------------ Small helpers

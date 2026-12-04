@@ -4,7 +4,7 @@ import { folderTree, refreshLibrary, state } from './state.js';
 import { errorToast, h, openDialog, promptDialog } from './ui.js';
 import { icon } from './icons.js';
 import {
-  ENCODINGS, EOLS, countUnencodable, downloadBytes, encodeText, fileNameFor, mimeFor,
+  ENCODINGS, EOLS, countUnencodable, downloadBytes, downloadNameFor, encodeText, fileNameFor, mimeFor,
 } from './files.js';
 
 let fieldCount = 0;
@@ -18,9 +18,12 @@ function selectField(label, options, value, hint = '') {
 
 /** Save a document to the computer, choosing the encoding and line endings. */
 export async function exportDialog({ title, type, content, eol = 'lf', encoding = 'utf-8' }) {
+  const isCode = type === 'code';
   const exts = type === 'markdown' ? ['md', 'markdown', 'txt'] : ['txt', 'text', 'log', 'md'];
   const nameId = fieldId();
-  const nameInput = h('input', { id: nameId, type: 'text', value: fileNameFor(title, '').replace(/\.$/, ''), maxlength: '120', required: true, spellcheck: 'false' });
+  // A code file keeps its whole name ("main.py"); documents pick an extension.
+  const startName = isCode ? downloadNameFor({ type, title }) : fileNameFor(title, '').replace(/\.$/, '');
+  const nameInput = h('input', { id: nameId, type: 'text', value: startName, maxlength: '120', required: true, spellcheck: 'false' });
   const ext = selectField('Type', exts.map((e) => ({ id: e, label: `.${e}` })), exts[0]);
   const enc = selectField('Encoding', ENCODINGS, ENCODINGS.some((e) => e.id === encoding) ? encoding : 'utf-8',
     'UTF-8 works everywhere. Pick another encoding only for programs that need it.');
@@ -39,7 +42,7 @@ export async function exportDialog({ title, type, content, eol = 'lf', encoding 
   const content_ = h('div', {},
     h('div', { class: 'field-row' },
       h('div', { class: 'field', style: { flex: '3' } }, h('label', { for: nameId, text: 'File name' }), nameInput),
-      ext.field),
+      isCode ? null : ext.field),
     h('div', { class: 'field-row' }, enc.field, lines.field),
     warning);
 
@@ -51,6 +54,10 @@ export async function exportDialog({ title, type, content, eol = 'lf', encoding 
     onSubmit: () => {
       const { bytes } = encodeText(content, enc.select.value, lines.select.value);
       const charset = enc.select.value.replace('-bom', '');
+      if (isCode) {
+        downloadBytes(bytes, downloadNameFor({ type, title: nameInput.value }), `text/plain;charset=${charset}`);
+        return true;
+      }
       const chosenExt = ext.select.value;
       const base = nameInput.value.trim().replace(new RegExp(`\\.${chosenExt}$`, 'i'), '');
       downloadBytes(bytes, fileNameFor(base, chosenExt), `${mimeFor(type)};charset=${charset}`);

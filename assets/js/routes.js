@@ -2,6 +2,7 @@
 //   #/                 all documents        #/folder/12   a folder
 //   #/favorites #/recent #/unfiled #/trash  #/tag/5       a tag
 //   #/search?q=words   search results       #/doc/34      an open document
+//   #/doc/34?L=10-20   lines 10 to 20 of a text or code document, highlighted
 //   #/file/3           a file opened from the computer (only while the page is open)
 
 let handler = null;
@@ -21,8 +22,11 @@ export function parseHash(hash) {
   const parts = path.split('/').filter(Boolean);
   const id = Number(parts[1]) || 0;
   switch (parts[0]) {
-    case 'doc':
-      return { kind: 'doc', id };
+    case 'doc': {
+      const lines = /^(\d+)(?:-(\d+))?$/.exec(new URLSearchParams(query).get('L') || '');
+      const from = lines ? Number(lines[1]) : 0;
+      return { kind: 'doc', id, lines: lines ? { from, to: Math.max(from, Number(lines[2] || from)) } : null };
+    }
     case 'file':
       return { kind: 'file', key: `local:${id}` };
     case 'favorites':
@@ -56,8 +60,9 @@ export function homeHash(route) {
   }
 }
 
-export function docHash(id) {
-  return `#/doc/${id}`;
+export function docHash(id, lines = null) {
+  if (!lines) return `#/doc/${id}`;
+  return `#/doc/${id}?L=${lines.from}${lines.to > lines.from ? `-${lines.to}` : ''}`;
 }
 
 export function fileHash(key) {

@@ -60,7 +60,18 @@ final class TextInfo
                 }
             }
         }
+        $inMath = false;
         foreach (explode("\n", $body) as $line) {
+            if ($type === 'markdown') {
+                // Formula blocks, [toc] and page breaks make poor titles.
+                if (preg_match('/^\s{0,3}\$\$\s*$/', $line)) {
+                    $inMath = !$inMath;
+                    continue;
+                }
+                if ($inMath || self::isMarker(trim($line))) {
+                    continue;
+                }
+            }
             $line = $type === 'markdown' ? self::plain($line) : trim($line);
             if ($line !== '' && !preg_match('/^[-=*_`~]{3,}$/', $line)) {
                 return self::clip($line, 80);
@@ -73,10 +84,16 @@ final class TextInfo
     public static function summary(string $type, string $content): string
     {
         if ($type !== 'markdown') {
-            return self::clip(trim((string)preg_replace('/\s+/u', ' ', substr($content, 0, 2000))), 240);
+            $head = substr($content, 0, 2000);
+            if (strlen($content) > 2000) {
+                // Drop a character cut in half at the end, or the /u pattern below fails.
+                $head = (string)preg_replace('/[\xC0-\xFF][\x80-\xBF]*$/', '', $head);
+            }
+            return self::clip(trim((string)preg_replace('/\s+/u', ' ', $head)), 240);
         }
         [, $body] = self::splitFrontMatter($content);
         $inFence = false;
+        $inMath = false;
         $paragraph = [];
         foreach (explode("\n", $body) as $line) {
             if (preg_match('/^\s{0,3}(```|~~~)/', $line)) {
@@ -89,12 +106,24 @@ final class TextInfo
             if ($inFence) {
                 continue;
             }
+            // A $$ … $$ formula block is not prose.
+            if (preg_match('/^\s{0,3}\$\$\s*$/', $line)) {
+                $inMath = !$inMath;
+                if ($paragraph) {
+                    break;
+                }
+                continue;
+            }
+            if ($inMath) {
+                continue;
+            }
             $trimmed = trim($line);
             $isBlockStart = $trimmed === ''
                 || preg_match('/^#{1,6}\s/', $trimmed)
                 || preg_match('/^([-*_])(\s*\1){2,}$/', $trimmed)
                 || preg_match('/^\|/', $trimmed)
                 || preg_match('/^<[^>]+>$/', $trimmed)
+                || self::isMarker($trimmed)
                 || preg_match('/^!\[[^\]]*\]\([^)]*\)$/', $trimmed);
             if ($isBlockStart) {
                 if ($paragraph) {
@@ -108,6 +137,13 @@ final class TextInfo
             }
         }
         return self::clip(trim(implode(' ', $paragraph)), 240);
+    }
+
+    /** A [toc] line or a page break, also as the visual editor saves them (\[toc], \\pagebreak). */
+    private static function isMarker(string $trimmed): bool
+    {
+        return preg_match('/^\\\\?\[(?:\\\\?\[)?toc\\\\?\](?:\\\\?\])?$/i', $trimmed) === 1
+            || preg_match('/^\\\\{1,2}(?:pagebreak|newpage)$/i', $trimmed) === 1;
     }
 
     public static function wordCount(string $content): int

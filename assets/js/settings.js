@@ -1,4 +1,4 @@
-// The Settings dialog: default fonts and views, autosave, and the theme for this device.
+// The Settings dialog: default fonts and views, the code editor, autosave, and the theme for this device.
 import { api } from './api.js';
 import { emit, state } from './state.js';
 import { h, modName, openDialog } from './ui.js';
@@ -43,6 +43,13 @@ export function openSettings() {
   const txt = fontFields('text');
   const wrap = checkbox('Wrap long lines', s['text.wrap']);
   const numbers = checkbox('Show line numbers', s['text.line_numbers']);
+  const code = fontFields('code');
+  const tabSize = select('Tab width', [[2, '2 spaces'], [4, '4 spaces'], [8, '8 spaces']], s['code.tab_size']);
+  const indent = select('Tab key inserts', [['spaces', 'Spaces'], ['tabs', 'A tab character']], s['code.indent']);
+  const codeWrap = checkbox('Wrap long lines', s['code.wrap']);
+  const codeNumbers = checkbox('Show line numbers', s['code.line_numbers']);
+  const whitespace = checkbox('Show spaces and tabs', s['code.whitespace']);
+  const ligatures = checkbox('Font ligatures: show -\u200C> as → and similar, in fonts that have them', s['code.ligatures']);
   const autosave = select('Save changes', [
     [0, `Only when I press ${modName}+S`],
     [1, 'Automatically, after 1 second'],
@@ -59,6 +66,9 @@ export function openSettings() {
     h('section', { class: 'settings-section' }, h('h3', { text: 'Markdown documents' }), md.row, mdMode.field),
     h('section', { class: 'settings-section' }, h('h3', { text: 'Text documents' }), txt.row,
       h('div', { class: 'settings-checks' }, wrap.field, numbers.field)),
+    h('section', { class: 'settings-section' }, h('h3', { text: 'Code files' }), code.row,
+      h('div', { class: 'settings-grid' }, tabSize.field, indent.field),
+      h('div', { class: 'settings-checks' }, codeWrap.field, codeNumbers.field, whitespace.field, ligatures.field)),
     h('section', { class: 'settings-section' }, h('h3', { text: 'Saving' }), autosave.field,
       h('p', { class: 'hint', text: 'Unsaved changes are also kept in this browser until the server has them.' })),
     h('section', { class: 'settings-section' }, h('h3', { text: 'About' }),
@@ -82,6 +92,15 @@ export function openSettings() {
         'text.line_height': Number(txt.leading.el.value),
         'text.wrap': wrap.el.checked,
         'text.line_numbers': numbers.el.checked,
+        'code.font_family': code.family.el.value,
+        'code.font_size': Number(code.size.el.value),
+        'code.line_height': Number(code.leading.el.value),
+        'code.tab_size': Number(tabSize.el.value),
+        'code.indent': indent.el.value,
+        'code.wrap': codeWrap.el.checked,
+        'code.line_numbers': codeNumbers.el.checked,
+        'code.whitespace': whitespace.el.checked,
+        'code.ligatures': ligatures.el.checked,
         'autosave.delay': Number(autosave.el.value),
       };
       const res = await api.post('settings.save', values);

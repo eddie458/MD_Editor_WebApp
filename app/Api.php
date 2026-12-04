@@ -227,7 +227,7 @@ final class Api
     /** @return array<string, mixed> */
     private function documentUpdate(): array
     {
-        $fields = array_intersect_key($this->body, array_flip(['title', 'folder_id', 'favorite', 'font', 'tags']));
+        $fields = array_intersect_key($this->body, array_flip(['title', 'folder_id', 'favorite', 'font', 'tags', 'language', 'locked']));
         return ['document' => (new Documents($this->app))->update($this->int('id'), $fields)];
     }
 

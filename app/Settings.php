@@ -26,6 +26,15 @@ final class Settings
         'text.line_height' => 1.6,
         'text.wrap' => true,
         'text.line_numbers' => true,
+        'code.font_family' => 'jetbrains-mono',
+        'code.font_size' => 14,
+        'code.line_height' => 1.55,
+        'code.wrap' => false,
+        'code.line_numbers' => true,
+        'code.tab_size' => 4,
+        'code.indent' => 'spaces',
+        'code.whitespace' => false,
+        'code.ligatures' => false,
         'autosave.delay' => 3,
     ];
 
@@ -76,13 +85,15 @@ final class Settings
     {
         $bad = static fn (string $what): HttpError => new HttpError(422, 'bad_setting', $what);
         return match ($key) {
-            'markdown.font_family', 'text.font_family' => in_array($value, self::FONTS, true) ? $value : throw $bad('Pick one of the listed fonts.'),
-            'markdown.font_size', 'text.font_size' => is_numeric($value) && (int)$value >= self::FONT_SIZE_MIN && (int)$value <= self::FONT_SIZE_MAX
+            'markdown.font_family', 'text.font_family', 'code.font_family' => in_array($value, self::FONTS, true) ? $value : throw $bad('Pick one of the listed fonts.'),
+            'markdown.font_size', 'text.font_size', 'code.font_size' => is_numeric($value) && (int)$value >= self::FONT_SIZE_MIN && (int)$value <= self::FONT_SIZE_MAX
                 ? (int)$value : throw $bad('Font size must be between ' . self::FONT_SIZE_MIN . ' and ' . self::FONT_SIZE_MAX . '.'),
-            'markdown.line_height', 'text.line_height' => is_numeric($value) && (float)$value >= self::LINE_HEIGHT_MIN && (float)$value <= self::LINE_HEIGHT_MAX
+            'markdown.line_height', 'text.line_height', 'code.line_height' => is_numeric($value) && (float)$value >= self::LINE_HEIGHT_MIN && (float)$value <= self::LINE_HEIGHT_MAX
                 ? round((float)$value, 2) : throw $bad('Line spacing must be between 1 and 2.5.'),
             'markdown.default_mode' => in_array($value, ['visual', 'source', 'read'], true) ? $value : throw $bad('Pick Visual, Source or Read.'),
-            'text.wrap', 'text.line_numbers' => (bool)$value,
+            'text.wrap', 'text.line_numbers', 'code.wrap', 'code.line_numbers', 'code.whitespace', 'code.ligatures' => (bool)$value,
+            'code.tab_size' => in_array((int)$value, [2, 4, 8], true) ? (int)$value : throw $bad('Tab width must be 2, 4 or 8.'),
+            'code.indent' => in_array($value, ['spaces', 'tabs'], true) ? $value : throw $bad('Indent with spaces or tabs.'),
             'autosave.delay' => is_numeric($value) && (int)$value >= 0 && (int)$value <= 60 ? (int)$value : throw $bad('Autosave delay must be 0 to 60 seconds.'),
             default => throw $bad('Unknown setting.'),
         };

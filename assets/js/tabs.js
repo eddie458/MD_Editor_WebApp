@@ -5,6 +5,7 @@ import { on, signedIn, store } from './state.js';
 import { errorToast, h, openDialog } from './ui.js';
 import { icon } from './icons.js';
 import { docHash, fileHash, navigate } from './routes.js';
+import { badgeFor } from './languages.js';
 
 const tabs = []; // { key, kind: 'doc' | 'local', id, title, type, pane, loading }
 let activeKey = 'home';
@@ -239,7 +240,7 @@ function tabEl(tab) {
     title: isHome ? null : `${tab.title}${dirty ? ' (not saved yet)' : ''}`,
     dataset: { key: tab.key },
   },
-  isHome ? icon('library', 15) : h('span', { class: 'tab-badge', text: tab.type === 'text' ? 'TXT' : 'MD' }),
+  isHome ? icon('library', 15) : h('span', { class: 'tab-badge', text: badgeFor(tab) }),
   h('span', { class: 'tab-label', text: tab.title }),
   isHome ? null : h('button', {
     type: 'button',
@@ -304,7 +305,7 @@ export function restoreTabs() {
   for (const t of saved.open.slice(0, 30)) {
     const id = Number(t.id);
     if (id > 0 && !find(`doc:${id}`)) {
-      tabs.push({ key: `doc:${id}`, kind: 'doc', id, title: String(t.title || 'Document'), type: t.type === 'text' ? 'text' : 'markdown', pane: null, loading: null });
+      tabs.push({ key: `doc:${id}`, kind: 'doc', id, title: String(t.title || 'Document'), type: ['text', 'code'].includes(t.type) ? t.type : 'markdown', pane: null, loading: null });
     }
   }
   render();

@@ -1,6 +1,7 @@
 // Reading files from the computer (any common text encoding and line ending) and saving
 // documents back to the computer in a chosen encoding and line ending.
 import { formatBytes, h } from './ui.js';
+import { languageForFile } from './languages.js';
 
 export const MARKDOWN_EXTS = ['md', 'markdown', 'mdown', 'mkd', 'mkdn'];
 export const TEXT_EXTS = ['txt', 'text', 'log'];
@@ -34,26 +35,36 @@ export function extOf(name) {
   return match ? match[1].toLowerCase() : '';
 }
 
+/** Markdown and .txt files by extension; any other file is opened as code (if it is text). */
 export function typeForName(name) {
   const ext = extOf(name);
   if (MARKDOWN_EXTS.includes(ext)) return 'markdown';
   if (TEXT_EXTS.includes(ext)) return 'text';
-  return null;
+  return 'code';
 }
 
 export function stripExt(name) {
   return String(name || '').replace(/\.[^./\\]+$/, '');
 }
 
-/** A safe file name for downloads. */
-export function fileNameFor(title, ext) {
-  const base = String(title || '')
+function safeName(name) {
+  return String(name || '')
     .replace(/[\\/:*?"<>|\u0000-\u001F\u007F]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^\.+/, '')
-    .slice(0, 120) || 'Untitled';
-  return `${base}.${ext}`;
+    .slice(0, 120);
+}
+
+/** A safe file name for downloads. */
+export function fileNameFor(title, ext) {
+  return `${safeName(title) || 'Untitled'}.${ext}`;
+}
+
+/** The download name for a document: code files keep their own name ("main.py"). */
+export function downloadNameFor(doc) {
+  if (doc.type === 'code') return safeName(doc.title) || 'untitled.txt';
+  return fileNameFor(doc.title, doc.ext);
 }
 
 // ------------------------------------------------------------------ Reading
@@ -132,26 +143,25 @@ function looksBinary(text) {
   return sample.length > 0 && control / sample.length > 0.1;
 }
 
-/** Read a Markdown or text file from the computer. Throws an Error with a friendly message. */
+/** Read a Markdown, text or code file from the computer. Throws an Error with a friendly message. */
 export async function readLocalFile(file, maxBytes) {
   const type = typeForName(file.name);
-  if (!type) {
-    throw new Error(`“${file.name}” can’t be opened. Open Markdown (.md) or text (.txt) files.`);
-  }
   if (file.size > maxBytes) {
     throw new Error(`“${file.name}” is ${formatBytes(file.size)}; files can be up to ${formatBytes(maxBytes)}.`);
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
   const { text, encoding } = decodeBytes(bytes);
   if (looksBinary(text)) {
-    throw new Error(`“${file.name}” doesn’t look like a text file.`);
+    throw new Error(`“${file.name}” isn’t a text file, so it can’t be opened here.`);
   }
   const { eol, mixed } = detectEol(text);
   return {
     name: file.name,
-    title: stripExt(file.name) || file.name,
+    // Code files are known by their full name; documents by their name without ".md".
+    title: type === 'code' ? file.name : (stripExt(file.name) || file.name),
     type,
     ext: extOf(file.name),
+    language: type === 'code' ? languageForFile(file.name) : null,
     content: toLf(text),
     eol,
     mixedEol: mixed,
@@ -248,4 +258,9 @@ export function downloadBytes(bytes, filename, mime = 'application/octet-stream'
 
 export function mimeFor(type) {
   return type === 'markdown' ? 'text/markdown' : 'text/plain';
+}
+
+/** Save text as a file on the computer (UTF-8). */
+export function downloadText(text, filename, mime = 'text/plain') {
+  downloadBytes(new TextEncoder().encode(text), filename, `${mime};charset=utf-8`);
 }

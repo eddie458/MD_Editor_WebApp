@@ -109,6 +109,10 @@ final class Schema
             // Full-text search over titles, text and tag names (rowid = documents.id).
             "CREATE VIRTUAL TABLE documents_fts USING fts5(title, content, tags, tokenize = 'unicode61 remove_diacritics 2')",
         ],
+        // Phase 2: a document can be locked against editing (code files, finished notes).
+        2 => [
+            'ALTER TABLE documents ADD COLUMN locked INTEGER NOT NULL DEFAULT 0',
+        ],
     ];
 
     public static function latest(): int

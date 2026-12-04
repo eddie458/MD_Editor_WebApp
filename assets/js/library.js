@@ -7,8 +7,10 @@ import {
 import { icon } from './icons.js';
 import { docHash, navigate } from './routes.js';
 import * as actions from './actions.js';
+import { languageOf } from './languages.js';
 
 const DOC_DRAG_TYPE = 'application/x-mde-document';
+const DOC_ICONS = { markdown: 'markdown', text: 'text', code: 'fileCode' };
 
 const VIEW_TITLES = {
   all: 'All documents',
@@ -296,7 +298,8 @@ export class HomeView {
     },
     h('option', { value: '', selected: this.typeFilter === '', text: 'All types' }),
     h('option', { value: 'markdown', selected: this.typeFilter === 'markdown', text: 'Markdown' }),
-    h('option', { value: 'text', selected: this.typeFilter === 'text', text: 'Text' })));
+    h('option', { value: 'text', selected: this.typeFilter === 'text', text: 'Text' }),
+    h('option', { value: 'code', selected: this.typeFilter === 'code', text: 'Code' })));
 
     if (!['recent', 'trash', 'search'].includes(r.view)) {
       controls.append(h('select', {
@@ -344,6 +347,7 @@ export class HomeView {
     openMenu(anchor, [
       { label: 'Markdown document', icon: 'markdown', onClick: () => this.callbacks.onNew('markdown', folderId) },
       { label: 'Text document', icon: 'text', onClick: () => this.callbacks.onNew('text', folderId) },
+      { label: 'Code file…', icon: 'fileCode', onClick: () => this.callbacks.onNew('code', folderId) },
       'sep',
       { label: 'Subfolder…', icon: 'folderPlus', onClick: () => actions.createFolder(folderId) },
     ]);
@@ -362,7 +366,7 @@ export class HomeView {
       inner.append(list);
     }
     if (r.view !== 'trash') {
-      inner.append(h('p', { class: 'drop-hint', text: `Drop .md or .txt files anywhere to open them · ${modName}+O opens files from your computer` }));
+      inner.append(h('p', { class: 'drop-hint', text: `Drop Markdown, text or code files anywhere to open them · ${modName}+O opens files from your computer` }));
     }
     this.el.replaceChildren(inner);
   }
@@ -395,6 +399,8 @@ export class HomeView {
 
     const meta = h('div', { class: 'doc-meta' });
     meta.append(h('span', { text: trash ? `Deleted ${formatRelative(doc.trashed_at)}` : `Edited ${formatRelative(doc.updated_at)}` }));
+    if (doc.locked) meta.append(h('span', { class: 'doc-locked-mark', title: 'Locked' }, icon('lock', 12), 'Locked'));
+    if (doc.type === 'code') meta.append(h('span', { class: 'doc-language', text: languageOf(doc) || 'Plain text' }));
     meta.append(h('span', { text: doc.type === 'markdown' ? `${formatNumber(doc.words)} words` : formatBytes(doc.size) }));
     if (doc.folder_id && r.view !== 'folder') {
       const folder = folderById(doc.folder_id);
@@ -451,7 +457,7 @@ export class HomeView {
         this.docMenu({ x: e.clientX, y: e.clientY }, doc);
       },
     },
-    h('span', { class: `doc-icon ${doc.type}` }, icon(doc.type === 'markdown' ? 'markdown' : 'text', 18)),
+    h('span', { class: `doc-icon ${doc.type}` }, icon(DOC_ICONS[doc.type] || 'text', 18)),
     h('div', { class: 'doc-main' }, title, meta, summary),
     actionsBox);
     if (!trash) {
@@ -482,7 +488,7 @@ export class HomeView {
       { label: 'Tags…', icon: 'tag', onClick: () => actions.editTags(doc) },
       { label: 'Make a copy', icon: 'copy', onClick: () => actions.duplicateDocument(doc) },
       'sep',
-      { label: `Download (.${doc.ext})`, icon: 'download', onClick: () => actions.downloadDocument(doc) },
+      { label: doc.type === 'code' ? `Download ${doc.title}` : `Download (.${doc.ext})`, icon: 'download', onClick: () => actions.downloadDocument(doc) },
       { label: 'Download as…', icon: 'download', hint: 'encoding, line endings', onClick: () => actions.exportDocument(doc) },
       'sep',
       { label: 'Move to trash', icon: 'trash', danger: true, onClick: () => actions.trashDocument(doc) },
@@ -497,6 +503,7 @@ export class HomeView {
     const newButtons = (folderId = null) => [
       h('button', { type: 'button', class: 'btn btn-primary', onClick: () => this.callbacks.onNew('markdown', folderId) }, icon('markdown', 15), 'New Markdown document'),
       h('button', { type: 'button', class: 'btn', onClick: () => this.callbacks.onNew('text', folderId) }, icon('text', 15), 'New text document'),
+      h('button', { type: 'button', class: 'btn', onClick: () => this.callbacks.onNew('code', folderId) }, icon('fileCode', 15), 'New code file'),
     ];
     switch (r.view) {
       case 'favorites':
@@ -516,7 +523,7 @@ export class HomeView {
           ? box('search', 'Nothing found', `No documents match “${r.q.trim()}”. Search looks at titles, text and tags.`)
           : box('search', 'Search your library', 'Type in the search box to find words in titles, text and tags.');
       default:
-        return box('library', 'Your library is empty', 'Create a document, or open .md and .txt files from your computer and save them to the library.',
+        return box('library', 'Your library is empty', 'Create a document, or open Markdown, text and code files from your computer and save them to the library.',
           ...newButtons(),
           h('button', { type: 'button', class: 'btn', onClick: () => this.callbacks.onOpenFiles() }, icon('upload', 15), 'Open files'));
     }
@@ -526,8 +533,8 @@ export class HomeView {
     this.el.replaceChildren(h('div', { class: 'welcome' },
       h('div', { class: 'dropzone' },
         icon('markdown', 44),
-        h('h1', { text: 'Open a Markdown or text file' }),
-        h('p', { text: 'Drop .md or .txt files anywhere on this page, or choose them from your computer. They open right here in your browser — nothing is uploaded.' }),
+        h('h1', { text: 'Open a Markdown, text or code file' }),
+        h('p', { text: 'Drop .md, .txt or code files anywhere on this page, or choose them from your computer. They open right here in your browser — nothing is uploaded, and code is never run.' }),
         h('div', { class: 'empty-actions' },
           h('button', { type: 'button', class: 'btn btn-primary btn-large', onClick: () => this.callbacks.onOpenFiles() }, icon('upload', 16), 'Choose files'),
           h('button', { type: 'button', class: 'btn btn-large', onClick: () => this.callbacks.onSignIn() }, icon('lock', 16), 'Sign in')),

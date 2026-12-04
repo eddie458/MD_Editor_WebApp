@@ -24,7 +24,7 @@ export function fontById(id) {
 
 /** The default font for a file type, from the settings. */
 export function defaultFont(type) {
-  const prefix = type === 'text' ? 'text' : 'markdown';
+  const prefix = type === 'text' || type === 'code' ? type : 'markdown';
   const s = state.settings;
   return {
     family: s[`${prefix}.font_family`],

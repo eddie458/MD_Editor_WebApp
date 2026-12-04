@@ -1,5 +1,6 @@
-// CodeMirror 6 setup shared by the text editor and the Markdown Source view.
+// CodeMirror 6 setup shared by the text and code editors and the Markdown Source view.
 // Colors come from the app's CSS variables, so light and dark mode need no reconfiguring.
+// The code editor only edits text: nothing typed or opened in it is ever run.
 import { isMac } from './ui.js';
 
 let cmPromise = null;
@@ -56,6 +57,47 @@ function frontMatterSyntax(tags) {
   };
 }
 
+/**
+ * Which color each kind of code gets. `cls` names a --tok-* color (and the tok-* class used for
+ * printouts, exports and code pictures); `style` adds weight, slant or size.
+ */
+function tokenSpec(t) {
+  return [
+    { tag: t.heading1, cls: 'heading', style: { fontWeight: '700', fontSize: '1.3em' } },
+    { tag: t.heading2, cls: 'heading', style: { fontWeight: '700', fontSize: '1.18em' } },
+    { tag: t.heading3, cls: 'heading', style: { fontWeight: '700', fontSize: '1.08em' } },
+    { tag: [t.heading4, t.heading5, t.heading6], cls: 'heading', style: { fontWeight: '700' } },
+    { tag: t.strong, cls: 'strong', style: { fontWeight: '700' } },
+    { tag: t.emphasis, cls: 'emphasis', style: { fontStyle: 'italic' } },
+    { tag: t.strikethrough, cls: 'strike', style: { textDecoration: 'line-through' } },
+    { tag: [t.link, t.url], cls: 'link' },
+    { tag: t.monospace, cls: 'string', style: { fontFamily: 'var(--font-code)' } },
+    { tag: t.quote, cls: 'quote' },
+    { tag: [t.processingInstruction, t.contentSeparator, t.labelName], cls: 'meta' },
+    { tag: [t.keyword, t.modifier, t.controlKeyword, t.operatorKeyword], cls: 'keyword' },
+    { tag: [t.string, t.special(t.string), t.regexp, t.escape], cls: 'string' },
+    { tag: [t.number, t.bool, t.null, t.atom, t.unit], cls: 'number' },
+    { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], cls: 'comment', style: { fontStyle: 'italic' } },
+    { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], cls: 'function' },
+    { tag: [t.typeName, t.className, t.namespace, t.standard(t.variableName)], cls: 'type' },
+    { tag: [t.propertyName, t.attributeName], cls: 'property' },
+    { tag: [t.tagName, t.angleBracket], cls: 'tag' },
+    { tag: [t.meta, t.annotation], cls: 'meta' },
+    { tag: t.inserted, cls: 'inserted' },
+    { tag: t.deleted, cls: 'deleted' },
+    { tag: t.invalid, cls: 'invalid' },
+  ];
+}
+
+const TOKEN_COLORS = {
+  strong: null, emphasis: null, strike: null, invalid: 'var(--danger)',
+};
+
+/** A highlighter that marks code with stable tok-* classes (see app.css), for printing and exports. */
+export function classHighlighter(cm) {
+  return cm.tagHighlighter(tokenSpec(cm.tags).map(({ tag, cls }) => ({ tag, class: `tok-${cls}` })));
+}
+
 /** The editor theme and syntax colors (also used for code blocks in the visual editor). */
 export function makeTheme(cm) {
   const { EditorView, HighlightStyle, syntaxHighlighting, tags: t } = cm;
@@ -85,38 +127,110 @@ export function makeTheme(cm) {
     '.cm-placeholder': { color: 'var(--text-faint)' },
     '.cm-specialChar': { color: 'var(--danger)' },
   });
-  const style = HighlightStyle.define([
-    { tag: t.heading1, fontWeight: '700', fontSize: '1.3em', color: 'var(--tok-heading)' },
-    { tag: t.heading2, fontWeight: '700', fontSize: '1.18em', color: 'var(--tok-heading)' },
-    { tag: t.heading3, fontWeight: '700', fontSize: '1.08em', color: 'var(--tok-heading)' },
-    { tag: [t.heading4, t.heading5, t.heading6], fontWeight: '700', color: 'var(--tok-heading)' },
-    { tag: t.strong, fontWeight: '700' },
-    { tag: t.emphasis, fontStyle: 'italic' },
-    { tag: t.strikethrough, textDecoration: 'line-through' },
-    { tag: [t.link, t.url], color: 'var(--tok-link)' },
-    { tag: t.monospace, fontFamily: 'var(--font-code)', color: 'var(--tok-string)' },
-    { tag: t.quote, color: 'var(--tok-quote)' },
-    { tag: [t.processingInstruction, t.contentSeparator, t.labelName], color: 'var(--tok-meta)' },
-    { tag: [t.keyword, t.modifier, t.controlKeyword, t.operatorKeyword], color: 'var(--tok-keyword)' },
-    { tag: [t.string, t.special(t.string), t.regexp, t.escape], color: 'var(--tok-string)' },
-    { tag: [t.number, t.bool, t.null, t.atom, t.unit], color: 'var(--tok-number)' },
-    { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: 'var(--tok-comment)', fontStyle: 'italic' },
-    { tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName], color: 'var(--tok-function)' },
-    { tag: [t.typeName, t.className, t.namespace, t.standard(t.variableName)], color: 'var(--tok-type)' },
-    { tag: [t.propertyName, t.attributeName], color: 'var(--tok-property)' },
-    { tag: [t.tagName, t.angleBracket], color: 'var(--tok-tag)' },
-    { tag: [t.meta, t.annotation], color: 'var(--tok-meta)' },
-    { tag: t.inserted, color: 'var(--tok-inserted)' },
-    { tag: t.deleted, color: 'var(--tok-deleted)' },
-    { tag: t.invalid, color: 'var(--danger)' },
-  ]);
+  const style = HighlightStyle.define(tokenSpec(t).map(({ tag, cls, style: extra }) => {
+    const color = cls in TOKEN_COLORS ? TOKEN_COLORS[cls] : `var(--tok-${cls})`;
+    return { tag, ...(color ? { color } : {}), ...(extra || {}) };
+  }));
   return [base, syntaxHighlighting(style)];
+}
+
+// ------------------------------------------------------------------ Languages
+
+let extraLanguagesCache = null;
+
+/** Languages CodeMirror's list doesn't have: Mermaid (a simple highlighter for diagram code). */
+function extraLanguages(cm) {
+  if (extraLanguagesCache) return extraLanguagesCache;
+  const keywords = /^(?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|quadrantChart|requirementDiagram|gitGraph|mindmap|timeline|sankey-beta|xychart-beta|block-beta|packet-beta|kanban|architecture-beta|C4Context|radar-beta|treemap-beta|subgraph|end|participant|actor|loop|alt|else|opt|par|and|critical|break|rect|note|over|activate|deactivate|class|state|section|title|dateFormat|axisFormat|click|style|classDef|linkStyle|direction|accTitle|accDescr|TD|TB|BT|RL|LR)\b/;
+  const mermaid = cm.StreamLanguage.define({
+    name: 'mermaid',
+    token(stream) {
+      if (stream.match(/^%%.*/)) return 'comment';
+      if (stream.match(/^"(?:[^"\\]|\\.)*"?/)) return 'string';
+      if (stream.match(keywords)) return 'keyword';
+      if (stream.match(/^(?:<?[-=.]+[->xo]|[-=]{2,}|\|)/)) return 'operator';
+      if (stream.match(/^\d+(?:\.\d+)?/)) return 'number';
+      if (stream.match(/^[A-Za-z_][\w-]*/)) return 'variableName';
+      stream.next();
+      return null;
+    },
+  });
+  extraLanguagesCache = [cm.LanguageDescription.of({
+    name: 'Mermaid',
+    alias: ['mermaid', 'mmd'],
+    extensions: ['mmd', 'mermaid'],
+    support: new cm.LanguageSupport(mermaid),
+  })];
+  return extraLanguagesCache;
+}
+
+/** Every language the editors can highlight. */
+export function languageList(cm) {
+  return [...cm.languages, ...extraLanguages(cm)];
+}
+
+/** Load highlighting for a language by name ("Python"); null for plain text or an unknown name. */
+export async function loadLanguage(cm, name) {
+  if (!name) return null;
+  const description = cm.LanguageDescription.matchLanguageName(languageList(cm), name, false);
+  if (!description) return null;
+  try {
+    return description.support || await description.load();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Highlighted HTML for code (tok-* classes, see app.css), for printing and exports. The text
+ * is escaped; nothing in it is run.
+ */
+export async function highlightToHtml(text, languageName) {
+  const cm = await loadCodeMirror();
+  const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const support = await loadLanguage(cm, languageName);
+  if (!support) return escape(text);
+  const tree = support.language.parser.parse(text);
+  let html = '';
+  let pos = 0;
+  cm.highlightTree(tree, classHighlighter(cm), (from, to, classes) => {
+    if (from > pos) html += escape(text.slice(pos, from));
+    html += `<span class="${classes}">${escape(text.slice(from, to))}</span>`;
+    pos = to;
+  });
+  if (pos < text.length) html += escape(text.slice(pos));
+  return html;
+}
+
+/** Lines picked by a link such as #L10-L20 get a highlight (see setLinkedLines). */
+function linkedLinesField(cm) {
+  const { StateField, StateEffect, Decoration, EditorView } = cm;
+  const setLines = StateEffect.define();
+  const mark = Decoration.line({ class: 'cm-linkedLine' });
+  const field = StateField.define({
+    create: () => Decoration.none,
+    update(deco, tr) {
+      for (const e of tr.effects) {
+        if (e.is(setLines)) {
+          if (!e.value) return Decoration.none;
+          const ranges = [];
+          for (let n = e.value.from; n <= e.value.to && n <= tr.state.doc.lines; n++) ranges.push(mark.range(tr.state.doc.line(n).from));
+          return Decoration.set(ranges);
+        }
+      }
+      return tr.docChanged ? deco.map(tr.changes) : deco;
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+  return { field, setLines };
 }
 
 /**
  * Create an editor inside `parent`.
- * options: doc, language ('markdown' | 'text'), lineNumbers, wrap, readOnly, spellcheck,
- *          label, keys (extra key bindings), onChange(), onCursor(), onPaste(e, view), onDrop(e, view)
+ * options: doc, language ('markdown' | 'text' | 'code'), languageName (code: "Python"…),
+ *          lineNumbers, wrap, readOnly, spellcheck, label, keys (extra key bindings),
+ *          tabSize, indentWithTabs, whitespace (show spaces and tabs), completions (sources),
+ *          onChange(), onCursor(), onPaste(e, view), onDrop(e, view)
  */
 export async function createCodeEditor(parent, options) {
   const cm = await loadCodeMirror();
@@ -127,15 +241,41 @@ export async function createCodeEditor(parent, options) {
     historyKeymap, defaultKeymap, indentWithTab,
   } = cm;
 
+  const isCode = options.language === 'code';
   const numbers = new Compartment();
   const wrapping = new Compartment();
   const editable = new Compartment();
-  const gutterExtensions = () => [lineNumbers(), highlightActiveLineGutter()];
+  const languageConf = new Compartment();
+  const indentConf = new Compartment();
+  const whitespaceConf = new Compartment();
+  const gutterExtensions = () => [lineNumbers(), highlightActiveLineGutter(), ...(isCode ? [cm.foldGutter({ markerDOM: foldMarker })] : [])];
   const readOnlyExtensions = (ro) => [EditorState.readOnly.of(ro), EditorView.editable.of(!ro)];
+  const indentExtensions = (size, tabs) => [EditorState.tabSize.of(size), cm.indentUnit.of(tabs ? '\t' : ' '.repeat(size))];
+  const whitespaceExtensions = (on) => (on ? [cm.highlightWhitespace(), cm.highlightTrailingWhitespace()] : []);
+  const linked = linkedLinesField(cm);
+  const tabSize = options.tabSize || 4;
 
-  const tabKey = options.language === 'markdown'
-    ? indentWithTab
-    : {
+  let tabKey;
+  if (options.language === 'markdown') {
+    tabKey = indentWithTab;
+  } else if (isCode) {
+    // Code: Tab indents the selected lines, or adds one indent at the cursor.
+    tabKey = {
+      key: 'Tab',
+      run(view) {
+        if (view.state.selection.ranges.some((r) => !r.empty)) return cm.indentMore(view);
+        view.dispatch(view.state.update(view.state.changeByRange((range) => {
+          const unit = view.state.facet(cm.indentUnit);
+          const line = view.state.doc.lineAt(range.head);
+          const insert = unit === '\t' ? '\t' : ' '.repeat(unit.length - ((range.head - line.from) % unit.length || 0));
+          return { changes: { from: range.head, insert }, range: cm.EditorSelection.cursor(range.head + insert.length) };
+        }), { scrollIntoView: true, userEvent: 'input.type' }));
+        return true;
+      },
+      shift: (view) => cm.indentLess(view),
+    };
+  } else {
+    tabKey = {
       key: 'Tab',
       // Plain text: Tab types a tab, unless several lines are selected (then they are indented).
       run(view) {
@@ -149,6 +289,7 @@ export async function createCodeEditor(parent, options) {
       },
       shift: indentWithTab.shift,
     };
+  }
 
   const extraKeys = [...(options.keys || [])];
   if (!isMac) {
@@ -157,6 +298,7 @@ export async function createCodeEditor(parent, options) {
     extraKeys.push({ key: 'Ctrl-h', run: cm.openSearchPanel, preventDefault: true });
   }
 
+  const completionSources = options.completions || [];
   const extensions = [
     numbers.of(options.lineNumbers ? gutterExtensions() : []),
     highlightSpecialChars(),
@@ -164,18 +306,31 @@ export async function createCodeEditor(parent, options) {
     drawSelection(),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
-    EditorState.tabSize.of(4),
+    indentConf.of(indentExtensions(tabSize, !!options.indentWithTabs)),
+    whitespaceConf.of(whitespaceExtensions(!!options.whitespace)),
     rectangularSelection(),
     crosshairCursor(),
     highlightActiveLine(),
     highlightSelectionMatches(),
     search({ top: true }),
-    keymap.of([...extraKeys, tabKey, ...searchKeymap, ...historyKeymap, ...defaultKeymap]),
+    linked.field,
+    isCode ? [cm.codeFolding(), cm.bracketMatching(), cm.closeBrackets(), cm.indentOnInput()] : [],
+    completionSources.length ? cm.autocompletion({ override: completionSources, icons: false }) : [],
+    keymap.of([
+      ...extraKeys,
+      ...(completionSources.length ? cm.completionKeymap : []),
+      ...(isCode ? cm.closeBracketsKeymap : []),
+      tabKey,
+      ...searchKeymap,
+      ...historyKeymap,
+      ...(isCode ? cm.foldKeymap : []),
+      ...defaultKeymap,
+    ]),
     wrapping.of(options.wrap ? EditorView.lineWrapping : []),
     editable.of(readOnlyExtensions(!!options.readOnly)),
-    options.language === 'markdown'
-      ? cm.markdown({ base: cm.markdownLanguage, codeLanguages: cm.languages, extensions: [frontMatterSyntax(cm.tags)] })
-      : [],
+    languageConf.of(options.language === 'markdown'
+      ? cm.markdown({ base: cm.markdownLanguage, codeLanguages: languageList(cm), extensions: [frontMatterSyntax(cm.tags)] })
+      : []),
     EditorState.phrases.of(PHRASES),
     makeTheme(cm),
     EditorView.contentAttributes.of({
@@ -198,11 +353,62 @@ export async function createCodeEditor(parent, options) {
     state: EditorState.create({ doc: options.doc || '', extensions }),
     parent,
   });
+  let languageRequest = 0;
 
-  return {
+  const api = {
     cm,
     view,
+    /** Highlight code as `name` ("Python"); null or an unknown name for plain text. */
+    async setLanguage(name) {
+      const request = ++languageRequest;
+      const support = await loadLanguage(cm, name);
+      if (request !== languageRequest || !view.dom.isConnected) return !!support;
+      view.dispatch({ effects: languageConf.reconfigure(support || []) });
+      return !!support;
+    },
+    setIndent(size, tabs) {
+      view.dispatch({ effects: indentConf.reconfigure(indentExtensions(size, tabs)) });
+    },
+    setWhitespace(on) {
+      view.dispatch({ effects: whitespaceConf.reconfigure(whitespaceExtensions(on)) });
+    },
+    /** Put line `n` at the top of the view, with the cursor at its start. */
+    revealLine(n) {
+      const line = view.state.doc.line(Math.max(1, Math.min(n, view.state.doc.lines)));
+      view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 12 }) });
+    },
+    /** Select and highlight lines `from` to `to` (a #L10-L20 link). */
+    showLines(from, to = from) {
+      const doc = view.state.doc;
+      const first = Math.max(1, Math.min(from, doc.lines));
+      const last = Math.max(first, Math.min(to, doc.lines));
+      view.dispatch({
+        selection: { anchor: doc.line(first).from, head: doc.line(last).to },
+        effects: [linked.setLines.of({ from: first, to: last }), EditorView.scrollIntoView(doc.line(first).from, { y: 'center' })],
+      });
+    },
+    clearLinkedLines() {
+      view.dispatch({ effects: linked.setLines.of(null) });
+    },
+    /** The first line shown at the top of the view. */
+    topLine() {
+      const top = view.scrollDOM.getBoundingClientRect().top - view.documentTop;
+      const block = view.lineBlockAtHeight(Math.max(0, top));
+      return view.state.doc.lineAt(block.from).number;
+    },
+    selectedLines() {
+      const { from, to } = view.state.selection.main;
+      const doc = view.state.doc;
+      const first = doc.lineAt(from).number;
+      let last = doc.lineAt(to).number;
+      if (last > first && doc.line(last).from === to) last--;
+      return { from: first, to: last };
+    },
     getText: () => view.state.doc.toString(),
+    getSelection: () => {
+      const { from, to } = view.state.selection.main;
+      return view.state.sliceDoc(from, to);
+    },
     setText(text) {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
     },
@@ -248,6 +454,16 @@ export async function createCodeEditor(parent, options) {
       view.destroy();
     },
   };
+  if (isCode && options.languageName) await api.setLanguage(options.languageName);
+  return api;
+}
+
+function foldMarker(open) {
+  const el = document.createElement('span');
+  el.className = `cm-fold-marker${open ? ' open' : ''}`;
+  el.title = open ? 'Fold' : 'Unfold';
+  el.textContent = open ? '⌄' : '›';
+  return el;
 }
 
 // ------------------------------------------------------------------ Markdown shortcuts for the Source view

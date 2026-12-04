@@ -12,6 +12,15 @@ export const DEFAULT_SETTINGS = {
   'text.line_height': 1.6,
   'text.wrap': true,
   'text.line_numbers': true,
+  'code.font_family': 'jetbrains-mono',
+  'code.font_size': 14,
+  'code.line_height': 1.55,
+  'code.wrap': false,
+  'code.line_numbers': true,
+  'code.tab_size': 4,
+  'code.indent': 'spaces',
+  'code.whitespace': false,
+  'code.ligatures': false,
   'autosave.delay': 3,
 };
 

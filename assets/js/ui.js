@@ -21,7 +21,13 @@ export function h(tag, props, ...children) {
       if (key === 'class') el.className = value;
       else if (key === 'text') el.textContent = value;
       else if (key === 'dataset') Object.assign(el.dataset, value);
-      else if (key === 'style' && typeof value === 'object') Object.assign(el.style, value);
+      else if (key === 'style' && typeof value === 'object') {
+        // Custom properties (--name) need setProperty.
+        for (const [name, v] of Object.entries(value)) {
+          if (name.startsWith('--')) el.style.setProperty(name, v);
+          else el.style[name] = v;
+        }
+      }
       else if (key.startsWith('on') && typeof value === 'function') el.addEventListener(key.slice(2).toLowerCase(), value);
       else if (key === 'value' && 'value' in el) el.value = value;
       else if (key === 'checked' && 'checked' in el) el.checked = !!value;
@@ -244,42 +250,91 @@ function showLayer(layer, anchor, { align = 'start', onClose, focus = true } = {
 
 /**
  * A dropdown menu. Items: { label, icon, hint, onClick, danger, disabled, checked } or 'sep'
- * or { heading }. `anchor` is an element or a {x, y} point.
+ * or { heading } or { note } (small print). An item with `submenu: [...]` opens that list in
+ * place, with a Back row (→ and ← keys work too). `anchor` is an element or a {x, y} point.
  */
 export function openMenu(anchor, items, options = {}) {
   const menu = h('div', { class: 'menu', role: 'menu', tabindex: '-1' });
-  for (const item of items) {
-    if (!item) continue;
-    if (item === 'sep') {
-      if (menu.lastElementChild && !menu.lastElementChild.classList.contains('menu-sep')) {
-        menu.append(h('div', { class: 'menu-sep', role: 'separator' }));
-      }
-      continue;
-    }
-    if (item.heading) {
-      menu.append(h('div', { class: 'menu-heading', text: item.heading }));
-      continue;
-    }
-    const radio = item.checked !== undefined;
-    const button = h('button', {
-      type: 'button',
-      class: `menu-item${item.danger ? ' danger' : ''}`,
-      role: radio ? 'menuitemradio' : 'menuitem',
-      'aria-checked': radio ? String(!!item.checked) : null,
-      disabled: !!item.disabled,
-      tabindex: '-1',
-    },
-    radio ? h('span', { class: 'menu-check', text: item.checked ? '✓' : '' }) : (item.icon ? icon(item.icon) : null),
-    h('span', { class: 'menu-item-label', text: item.label }),
-    item.hint ? h('span', { class: 'menu-item-hint', text: item.hint }) : null);
-    button.addEventListener('click', () => {
-      handle.close();
-      item.onClick?.();
-    });
-    menu.append(button);
-  }
-  if (menu.lastElementChild?.classList.contains('menu-sep')) menu.lastElementChild.remove();
+  const stack = [];
+  let handle = null;
 
+  const render = (list, title = null) => {
+    menu.replaceChildren();
+    if (title !== null) {
+      const back = h('button', { type: 'button', class: 'menu-item menu-back', role: 'menuitem', tabindex: '-1' },
+        icon('chevronLeft'), h('span', { class: 'menu-item-label', text: title }));
+      back.addEventListener('click', goBack);
+      menu.append(back, h('div', { class: 'menu-sep', role: 'separator' }));
+    }
+    for (const item of list) {
+      if (!item) continue;
+      if (item === 'sep') {
+        if (menu.lastElementChild && !menu.lastElementChild.classList.contains('menu-sep')) {
+          menu.append(h('div', { class: 'menu-sep', role: 'separator' }));
+        }
+        continue;
+      }
+      if (item.heading) {
+        menu.append(h('div', { class: 'menu-heading', text: item.heading }));
+        continue;
+      }
+      if (item.note) {
+        menu.append(h('p', { class: 'menu-note', text: item.note }));
+        continue;
+      }
+      const radio = item.checked !== undefined;
+      const button = h('button', {
+        type: 'button',
+        class: `menu-item${item.danger ? ' danger' : ''}${item.submenu ? ' has-submenu' : ''}`,
+        role: radio ? 'menuitemradio' : 'menuitem',
+        'aria-checked': radio ? String(!!item.checked) : null,
+        'aria-haspopup': item.submenu ? 'menu' : null,
+        disabled: !!item.disabled,
+        tabindex: '-1',
+      },
+      radio ? h('span', { class: 'menu-check', text: item.checked ? '✓' : '' }) : (item.icon ? icon(item.icon) : null),
+      h('span', { class: 'menu-item-label', text: item.label }),
+      item.hint ? h('span', { class: 'menu-item-hint', text: item.hint }) : null,
+      item.submenu ? icon('chevronRight') : null);
+      button.addEventListener('click', () => {
+        if (item.submenu) {
+          openSub(list, title, item);
+          return;
+        }
+        handle.close();
+        item.onClick?.();
+      });
+      button._item = item;
+      menu.append(button);
+    }
+    if (menu.lastElementChild?.classList.contains('menu-sep')) menu.lastElementChild.remove();
+  };
+
+  const focusFirst = () => {
+    const first = menu.querySelector('.menu-item:not(:disabled):not(.menu-back)') || menu.querySelector('.menu-item:not(:disabled)');
+    first?.focus({ preventScroll: true });
+  };
+  const reposition = () => {
+    if (!menu.isConnected) return;
+    menu.style.left = '';
+    menu.style.top = '';
+    placeLayer(menu, anchor, options.align || 'start');
+  };
+  function openSub(list, title, item) {
+    stack.push({ list, title });
+    render(item.submenu, item.label);
+    reposition();
+    focusFirst();
+  }
+  function goBack() {
+    const previous = stack.pop();
+    if (!previous) return;
+    render(previous.list, previous.title);
+    reposition();
+    focusFirst();
+  }
+
+  render(items);
   menu.addEventListener('keydown', (e) => {
     const buttons = [...menu.querySelectorAll('.menu-item:not(:disabled)')];
     const index = buttons.indexOf(document.activeElement);
@@ -288,17 +343,22 @@ export function openMenu(anchor, items, options = {}) {
     else if (e.key === 'ArrowUp') next = buttons[(index - 1 + buttons.length) % buttons.length];
     else if (e.key === 'Home') next = buttons[0];
     else if (e.key === 'End') next = buttons[buttons.length - 1];
-    else if (e.key === 'Tab') handle.close();
+    else if (e.key === 'ArrowRight' && document.activeElement?._item?.submenu) {
+      e.preventDefault();
+      document.activeElement.click();
+    } else if ((e.key === 'ArrowLeft' || e.key === 'Backspace') && stack.length) {
+      e.preventDefault();
+      goBack();
+    } else if (e.key === 'Tab') handle.close();
     if (next) {
       e.preventDefault();
       next.focus();
     }
   });
-  const handle = showLayer(menu, anchor, options);
+  handle = showLayer(menu, anchor, options);
   return handle;
 }
 
-/** A popover holding any content (used by the font picker). */
 export function openPopover(anchor, content, options = {}) {
   const pop = h('div', { class: `popover ${options.className || ''}`, role: 'dialog', tabindex: '-1', 'aria-label': options.label || null }, content);
   return showLayer(pop, anchor, options);

@@ -5,16 +5,21 @@ namespace Mde;
 
 /**
  * Library documents. Each one is a real file in the data folder's files/ directory
- * (.md or .txt, under a random ID), described by a row in the documents table.
+ * (.md, .txt or .code, under a random ID), described by a row in the documents table.
+ *
+ * Code documents keep their file name (such as "main.py") as the title. Their files are
+ * stored as .code whatever the language, so a stored file can never be run by the server.
  */
 final class Documents
 {
-    /** Phase 1 stores Markdown and plain text. Code files arrive with the code editor in Phase 2. */
-    public const TYPES = ['markdown', 'text'];
+    public const TYPES = ['markdown', 'text', 'code'];
     public const MARKDOWN_EXTS = ['md', 'markdown', 'mdown', 'mkd'];
     public const TEXT_EXTS = ['txt', 'text', 'log'];
     public const MAX_BYTES = 10 * 1024 * 1024;
     public const MAX_TITLE = 200;
+    /** A code file's extension, taken from its name ("py" in "main.py"). */
+    private const CODE_EXT = '/^[a-z0-9][a-z0-9_+-]{0,15}$/';
+    private const MAX_LANGUAGE = 40;
 
     /** Snapshots: one before the first change, then at most one per gap, and the newest 50 kept. */
     private const SNAPSHOT_GAP = 600;
@@ -66,6 +71,8 @@ final class Documents
             'summary' => (string)$row['summary'],
             'words' => (int)$row['word_count'],
             'eol' => (string)$row['eol'],
+            'language' => $row['language'] !== null && $row['language'] !== '' ? (string)$row['language'] : null,
+            'locked' => (bool)($row['locked'] ?? 0),
             'font' => [
                 'family' => $row['font_family'] !== null ? (string)$row['font_family'] : null,
                 'size' => $row['font_size'] !== null ? (int)$row['font_size'] : null,
@@ -164,12 +171,16 @@ final class Documents
         $db = $this->db();
         $type = (string)($in['type'] ?? 'markdown');
         if (!in_array($type, self::TYPES, true)) {
-            throw new HttpError(422, 'bad_type', 'Only Markdown and text documents can be saved for now.');
+            throw new HttpError(422, 'bad_type', 'Only Markdown, text and code documents can be saved.');
         }
-        $ext = strtolower(ltrim((string)($in['ext'] ?? ''), '.'));
-        $allowed = $type === 'markdown' ? self::MARKDOWN_EXTS : self::TEXT_EXTS;
-        if (!in_array($ext, $allowed, true)) {
-            $ext = $allowed[0];
+        if ($type === 'code') {
+            $ext = '';
+        } else {
+            $ext = strtolower(ltrim((string)($in['ext'] ?? ''), '.'));
+            $allowed = $type === 'markdown' ? self::MARKDOWN_EXTS : self::TEXT_EXTS;
+            if (!in_array($ext, $allowed, true)) {
+                $ext = $allowed[0];
+            }
         }
         $content = self::checkContent($in['content'] ?? '');
         $eol = self::checkEol($in['eol'] ?? 'lf');
@@ -188,24 +199,30 @@ final class Documents
 
         $title = self::cleanTitle((string)($in['title'] ?? ''), false);
         $titleAuto = $title === '' ? 1 : 0;
-        if ($title === '') {
+        if ($type === 'code') {
+            // A code file is known by its name, never by its first line.
+            $title = $title === '' ? 'untitled.txt' : $title;
+            $titleAuto = 0;
+            $ext = self::codeExt($title);
+        } elseif ($title === '') {
             $title = TextInfo::deriveTitle($type, $content) ?? 'Untitled';
         }
+        $language = self::cleanLanguage($in['language'] ?? null);
         $font = Settings::cleanFont($in['font'] ?? []);
         $tags = Tags::clean($in['tags'] ?? []);
         $uid = bin2hex(random_bytes(12));
-        $relative = $uid . '.' . $ext;
+        $relative = $uid . '.' . self::diskExt($type, $ext);
         $path = $this->app->path('files/' . $relative);
 
         Files::atomicWrite($path, $bytes);
         try {
-            return Db::transaction($db, function () use ($db, $in, $type, $ext, $content, $eol, $bytes, $hash, $title, $titleAuto, $font, $tags, $uid, $relative): array {
+            return Db::transaction($db, function () use ($db, $in, $type, $ext, $language, $content, $eol, $bytes, $hash, $title, $titleAuto, $font, $tags, $uid, $relative): array {
                 $folder = (new Folders($this->app))->validId($in['folder_id'] ?? null);
                 $now = Db::now();
-                Db::run($db, 'INSERT INTO documents (uid, title, title_auto, type, ext, folder_id, file_path, size, content_hash,
+                Db::run($db, 'INSERT INTO documents (uid, title, title_auto, type, ext, language, folder_id, file_path, size, content_hash,
                         summary, word_count, eol, font_family, font_size, line_height, created_at, updated_at, content_updated_at, opened_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
-                    $uid, $title, $titleAuto, $type, $ext, $folder, $relative, strlen($bytes), $hash,
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+                    $uid, $title, $titleAuto, $type, $ext, $language, $folder, $relative, strlen($bytes), $hash,
                     TextInfo::summary($type, $content), TextInfo::wordCount($content), $eol,
                     $font['family'], $font['size'], $font['line_height'], $now, $now, $now, $now,
                 ]);
@@ -234,6 +251,9 @@ final class Documents
             $row = $this->row($id);
             if ($row['trashed_at'] !== null) {
                 throw new HttpError(409, 'trashed', 'This document is in the trash. Restore it before saving.');
+            }
+            if ((int)($row['locked'] ?? 0) === 1) {
+                throw new HttpError(409, 'locked', 'This document is locked. Unlock it to save changes.');
             }
             $eol = $eol === null ? (string)$row['eol'] : self::checkEol($eol);
             $bytes = self::forDisk($content, $eol);
@@ -268,7 +288,7 @@ final class Documents
     }
 
     /**
-     * Change the title, folder, tags, favorite flag or font. The file is not touched.
+     * Change the title, folder, tags, favorite flag, font, language or lock. The file is not touched.
      *
      * @param array<string, mixed> $in
      * @return array<string, mixed>
@@ -286,8 +306,21 @@ final class Documents
                 $sets[] = 'title = ?';
                 $params[] = $title;
                 $sets[] = 'title_auto = 0';
+                if ($row['type'] === 'code') {
+                    // Renaming "notes.txt" to "notes.py" changes the extension (the stored file keeps its name).
+                    $sets[] = 'ext = ?';
+                    $params[] = self::codeExt($title);
+                }
                 SearchIndex::setTitle($db, $id, $title);
                 $touch = true;
+            }
+            if (array_key_exists('language', $in)) {
+                $sets[] = 'language = ?';
+                $params[] = self::cleanLanguage($in['language']);
+            }
+            if (array_key_exists('locked', $in)) {
+                $sets[] = 'locked = ?';
+                $params[] = !empty($in['locked']) ? 1 : 0;
             }
             if (array_key_exists('folder_id', $in)) {
                 $sets[] = 'folder_id = ?';
@@ -326,10 +359,17 @@ final class Documents
     {
         $row = $this->row($id);
         $content = self::forBrowser($this->readFile($row));
+        $title = (string)$row['title'];
+        if ($row['type'] === 'code' && preg_match('/^(.+)(\.[^.]+)$/', $title, $m)) {
+            $title = $m[1] . ' (copy)' . $m[2]; // "main (copy).py"
+        } else {
+            $title .= ' (copy)';
+        }
         return $this->create([
             'type' => $row['type'],
             'ext' => $row['ext'],
-            'title' => TextInfo::clip($row['title'] . ' (copy)', self::MAX_TITLE),
+            'language' => $row['language'],
+            'title' => TextInfo::clip($title, self::MAX_TITLE),
             'content' => $content,
             'eol' => $row['eol'],
             'folder_id' => $row['folder_id'],
@@ -415,7 +455,8 @@ final class Documents
         if (!is_file($source)) {
             return;
         }
-        $relative = $row['uid'] . '/' . gmdate('Ymd-His') . '-' . substr((string)$row['content_hash'], 0, 8) . '.' . $row['ext'];
+        $relative = $row['uid'] . '/' . gmdate('Ymd-His') . '-' . substr((string)$row['content_hash'], 0, 8)
+            . '.' . self::diskExt((string)$row['type'], (string)$row['ext']);
         $target = $this->app->path('versions/' . $relative);
         Files::ensureDir(dirname($target));
         if (!@copy($source, $target)) {
@@ -474,6 +515,33 @@ final class Documents
         if (strlen($bytes) > self::MAX_BYTES) {
             throw new HttpError(413, 'too_large', 'Documents can be up to ' . (self::MAX_BYTES / 1024 / 1024) . ' MB.');
         }
+    }
+
+    /** The extension a stored file gets: code is always .code, so the server never runs it. */
+    private static function diskExt(string $type, string $ext): string
+    {
+        return $type === 'code' ? 'code' : $ext;
+    }
+
+    /** A code file's extension from its name: "py" for "main.py", "" for "Dockerfile". */
+    private static function codeExt(string $name): string
+    {
+        $dot = strrpos($name, '.');
+        if ($dot === false || $dot === 0) {
+            return '';
+        }
+        $ext = strtolower(substr($name, $dot + 1));
+        return preg_match(self::CODE_EXT, $ext) ? $ext : '';
+    }
+
+    /** A language name chosen in the code editor ("Python"), or null for "from the file name". */
+    private static function cleanLanguage(mixed $language): ?string
+    {
+        if (!is_string($language)) {
+            return null;
+        }
+        $language = trim((string)preg_replace('/[\x00-\x1F\x7F]/u', '', $language));
+        return $language === '' ? null : TextInfo::clip($language, self::MAX_LANGUAGE);
     }
 
     private static function cleanTitle(string $title, bool $required): string
