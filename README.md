@@ -183,9 +183,9 @@ See **[docs/DEPLOY.md](docs/DEPLOY.md)** for the step-by-step Hostinger guide. I
 3. Open the site. The setup page checks the server and asks for a one-time code from
    `md-data/setup-code.txt` (in File Manager). Then you create your account.
 
-**Requirements:** PHP 8.1 or newer (8.3 recommended) with `pdo_sqlite` (SQLite with FTS5), and
-Apache or LiteSpeed with `.htaccess` support. Hostinger has all of these. `fileinfo` and
-`mbstring` are optional.
+**Requirements:** PHP 8.1 or newer (8.3 recommended) with `pdo_sqlite` (SQLite 3.27 or newer, with
+FTS5), and Apache or LiteSpeed with `.htaccess` support. Hostinger offers all of these, and the
+setup page checks them before anything is created. `fileinfo` and `mbstring` are optional.
 
 ## Using it
 

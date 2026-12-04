@@ -30,10 +30,10 @@ final class Setup
             'In hPanel, open Advanced > PHP Configuration > PHP extensions, tick pdo_sqlite and sqlite3, and save.');
 
         if ($sqlite) {
-            $fts = Schema::hasFts5();
-            $add('fts5', 'Full-text search (SQLite FTS5)', $fts ? 'ok' : 'fail',
-                $fts ? 'Available.' : 'This PHP\'s SQLite was built without FTS5.',
-                'In hPanel, choose a newer PHP version (8.3 or later) under Advanced > PHP Configuration.');
+            [$status, $detail] = self::searchStatus(Schema::hasFts5(), Schema::sqliteVersion());
+            $add('fts5', 'Full-text search (SQLite FTS5)', $status, $detail,
+                'In hPanel, choose a newer PHP version (8.3 or later) under Advanced > PHP Configuration. If the check still fails, ask Hostinger support for PHP with SQLite '
+                . Schema::FTS_MIN_SQLITE . ' or newer, built with FTS5.');
         }
 
         $add('fileinfo', 'File type detection (fileinfo)', extension_loaded('fileinfo') ? 'ok' : 'warn',
@@ -64,6 +64,23 @@ final class Setup
             'To allow bigger images, raise upload_max_filesize and post_max_size under Advanced > PHP Configuration > PHP options.');
 
         return $checks;
+    }
+
+    /**
+     * The search check's status and detail. An SQLite older than 3.27 has FTS5 but can't build
+     * the search index, so the detail names its version.
+     *
+     * @return array{0: string, 1: string}
+     */
+    public static function searchStatus(bool $canBuild, ?string $version): array
+    {
+        if ($canBuild) {
+            return ['ok', $version !== null ? "Available (SQLite $version)." : 'Available.'];
+        }
+        if ($version !== null && version_compare($version, Schema::FTS_MIN_SQLITE, '<')) {
+            return ['fail', "This PHP's SQLite is version $version, and search needs " . Schema::FTS_MIN_SQLITE . ' or newer.'];
+        }
+        return ['fail', "This PHP's SQLite" . ($version !== null ? " $version" : '') . ' was built without FTS5.'];
     }
 
     /** @param list<array{status: string}> $checks */

@@ -151,7 +151,9 @@ screen and the cron job both follow it.
 
 - **Blank page or "500 Internal Server Error"**: read `md-data/logs/php-errors.log`, and check
   that PHP is 8.1 or newer.
-- **The setup page says FTS5 is missing**: choose a newer PHP version (8.3).
+- **The setup page marks full-text search with ✕**: choose a newer PHP version (8.3). Search
+  needs SQLite 3.27 or newer, built with FTS5, and the check names the version it found. If a
+  newer PHP doesn't help, ask Hostinger support for a PHP version that has it.
 - **Images won't upload**: raise `upload_max_filesize` and `post_max_size` (step 2).
 - **"Too many sign-in attempts"**: after 8 wrong passwords from one address within 15 minutes,
   sign-in pauses for that address. Wait up to 15 minutes and try again.

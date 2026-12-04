@@ -21,6 +21,7 @@ use Mde\HttpError;
 use Mde\Media;
 use Mde\Schema;
 use Mde\Search;
+use Mde\Setup;
 use Mde\TextInfo;
 
 $results = ['pass' => 0, 'fail' => 0, 'skip' => 0];
@@ -121,7 +122,7 @@ if (!extension_loaded('pdo_sqlite')) {
     $db = new PDO('sqlite::memory:');
     $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     // The same index the app builds (see Schema.php).
-    $db->exec("CREATE VIRTUAL TABLE documents_fts USING fts5(title, content, tags, tokenize = 'unicode61 remove_diacritics 2')");
+    $db->exec("CREATE VIRTUAL TABLE documents_fts USING fts5(title, content, tags, tokenize = '" . Schema::FTS_TOKENIZE . "')");
     $insert = $db->prepare('INSERT INTO documents_fts (rowid, title, content, tags) VALUES (?, ?, ?, ?)');
     foreach ([
         1 => ['Fruit', 'Pears and bananas', 'groceries'],
@@ -153,6 +154,21 @@ if (!extension_loaded('pdo_sqlite')) {
     $check('search: tags are searched', $find('groceries'), [1, 4]);
     $check('search: odd input never errors', $find('C++ (x) "a* b" NEAR/2 ^c'), []);
 }
+
+// ------------------------------------------------------------------ Setup page: the search check
+
+if (extension_loaded('pdo_sqlite')) {
+    $check('setup: this SQLite can build the search index', Schema::hasFts5(), true);
+    // Every SQLite refuses remove_diacritics 3 the way one older than 3.27 refuses 2.
+    $check('setup: a refused tokenizer fails the check', Schema::hasFts5('unicode61 remove_diacritics 3'), false);
+    $check('setup: the SQLite version is read', (bool)preg_match('/^\d+\.\d+\.\d+/', (string)Schema::sqliteVersion()), true);
+    $fts = array_values(array_filter(Setup::checks(null), static fn (array $c): bool => $c['id'] === 'fts5'));
+    $check('setup: the search check passes here', $fts[0]['status'] ?? null, 'ok');
+}
+$check('setup: search status, available', Setup::searchStatus(true, '3.46.1'), ['ok', 'Available (SQLite 3.46.1).']);
+$check('setup: search status, SQLite too old', Setup::searchStatus(false, '3.26.0'), ['fail', "This PHP's SQLite is version 3.26.0, and search needs 3.27 or newer."]);
+$check('setup: search status, 3.27 without FTS5', Setup::searchStatus(false, '3.27.0'), ['fail', "This PHP's SQLite 3.27.0 was built without FTS5."]);
+$check('setup: search status, version unknown', Setup::searchStatus(false, null), ['fail', "This PHP's SQLite was built without FTS5."]);
 
 // ------------------------------------------------------------------ Library: text into Markdown, the date filter
 

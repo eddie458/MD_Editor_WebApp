@@ -1113,7 +1113,9 @@ button.doc-name-title:hover { background: var(--bg-hover); }
   --crepe-color-surface-low: var(--bg-muted);
   --crepe-color-on-surface: var(--text);
   --crepe-color-on-surface-variant: var(--text-muted);
-  --crepe-color-outline: var(--border-strong);
+  /* Crepe draws its icons (toolbars, menus, list bullets, handles) and its caret in this colour and
+     makes its lines from a fifth of it, so it is a text colour, not a border one. */
+  --crepe-color-outline: var(--text-muted);
   --crepe-color-primary: var(--accent);
   --crepe-color-secondary: var(--accent-soft);
   --crepe-color-on-secondary: var(--text);

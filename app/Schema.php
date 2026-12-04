@@ -6,6 +6,13 @@ namespace Mde;
 /** Database tables, created and upgraded in numbered steps. */
 final class Schema
 {
+    /**
+     * How the search index splits text into words. remove_diacritics 2 lets "cafe" find "café",
+     * even in letters with two accents; SQLite only knows it from version 3.27 on.
+     */
+    public const FTS_TOKENIZE = 'unicode61 remove_diacritics 2';
+    public const FTS_MIN_SQLITE = '3.27';
+
     /** @var array<int, list<string>> Each step runs once, in order. */
     private const MIGRATIONS = [
         1 => [
@@ -107,7 +114,7 @@ final class Schema
             )',
 
             // Full-text search over titles, text and tag names (rowid = documents.id).
-            "CREATE VIRTUAL TABLE documents_fts USING fts5(title, content, tags, tokenize = 'unicode61 remove_diacritics 2')",
+            "CREATE VIRTUAL TABLE documents_fts USING fts5(title, content, tags, tokenize = '" . self::FTS_TOKENIZE . "')",
         ],
         // Phase 2: a document can be locked against editing (code files, finished notes).
         2 => [
@@ -151,18 +158,36 @@ final class Schema
         });
     }
 
-    /** True when this PHP's SQLite can build full-text search tables. */
-    public static function hasFts5(): bool
+    /**
+     * True when this PHP's SQLite can build the search index: FTS5 with the tokenizer above. An
+     * SQLite older than 3.27 has FTS5 but refuses remove_diacritics 2. (The checks pass another
+     * tokenizer to see a refusal.)
+     */
+    public static function hasFts5(string $tokenize = self::FTS_TOKENIZE): bool
     {
         if (!extension_loaded('pdo_sqlite')) {
             return false;
         }
         try {
             $pdo = new \PDO('sqlite::memory:', null, null, [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
-            $pdo->exec('CREATE VIRTUAL TABLE t USING fts5(x)');
+            $pdo->exec("CREATE VIRTUAL TABLE t USING fts5(x, tokenize = '" . str_replace("'", "''", $tokenize) . "')");
             return true;
         } catch (\Throwable) {
             return false;
+        }
+    }
+
+    /** This PHP's SQLite version, such as "3.46.1", or null when it can't be read. */
+    public static function sqliteVersion(): ?string
+    {
+        if (!extension_loaded('pdo_sqlite')) {
+            return null;
+        }
+        try {
+            $version = (new \PDO('sqlite::memory:'))->query('SELECT sqlite_version()')->fetchColumn();
+            return is_string($version) ? $version : null;
+        } catch (\Throwable) {
+            return null;
         }
     }
 }
